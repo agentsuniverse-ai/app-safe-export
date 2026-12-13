@@ -1,0 +1,101 @@
+# app-safe-export
+
+A Claude Code skill that keeps your vertical videos clear of app buttons.
+
+Instagram Reels, TikTok and YouTube Shorts each draw their own buttons and text over a 9:16 video: a top bar, a caption and handle block along the bottom, and a column of buttons down the right. The skill checks where your captions, hook and graphics land under each app's buttons. If you give it the source, it lays the video out once per app and exports three versions.
+
+## What it does
+
+| You give it | It gives you |
+|---|---|
+| A finished video (`.mp4`, `.mov`, `.webm`) | **An audit.** `review.png` (all three apps side by side) and `review-report.md`, with every covered element, its timestamps, the apps it affects and the pixel fix. Text burned into a finished video can't be moved, so this mode only reports. |
+| Clean footage plus a `.srt` or `.ass` subtitle file | **Three exports.** Captions (and an optional hook line) burned in at each app's safe spot, written to `instagram/`, `tiktok/` and `youtube/`. |
+| An HTML canvas page, or Remotion / React / Python video code | **Three exports.** The layout adapts to each app's profile, is rendered per app and is checked on the actual MP4s. |
+
+## Install
+
+Clone directly into Claude Code's skills folder so `/app-safe-export` is available in every project:
+
+```bash
+git clone https://github.com/agentsuniverse-ai/app-safe-export.git ~/.claude/skills/app-safe-export
+pip install -r ~/.claude/skills/app-safe-export/requirements.txt
+```
+
+Or copy the folder to `.claude/skills/app-safe-export/` inside a single project. Then ask Claude Code something like:
+
+> Check `./final.mp4`. Will anything get covered on Reels, TikTok or Shorts?
+
+## Visual Review Examples
+
+**Mode A — Rendered video audit** (flags every platform danger-zone overlap and pixel fix):
+
+![Mode A Audit Review](docs/mode-a-audit-review.webp)
+
+**Mode B — Per-platform fix & export** (Instagram Reels, TikTok, and YouTube Shorts side by side, verified clean):
+
+![Mode B Export Review](docs/mode-b-export-review.webp)
+
+![Per-platform layout comparison](docs/mode-b-stills-0-25.webp)
+
+## Requirements
+
+- Python 3.9 or newer
+- `ffmpeg` and `ffprobe` on your PATH (any build; no libass needed)
+- `pip install -r requirements.txt`
+
+Exporting an HTML canvas page also needs Playwright and Google Chrome itself. Playwright's bundled Chromium won't do.
+
+```bash
+pip install playwright
+# and install Google Chrome from google.com/chrome
+```
+
+## Using the scripts without Claude
+
+Every script runs on its own. Run any of them with `--help` for its options.
+
+```bash
+# Audit a finished video
+python3 scripts/audit.py final.mp4 --out final-safe-review --every 0.5 --save-stills
+
+# Clean footage + subtitles -> three app-safe exports
+python3 scripts/render_subtitled.py --video clean.mp4 --subtitles subs.srt \
+  --hook-text "Optional hook line" --out-dir ./clip-safe-export --name clip
+
+# Measure finished exports (frame counts, loudness, true peak)
+python3 scripts/verify_exports.py ./clip-safe-export --json
+```
+
+How to set up a canvas page and its `app-export.json` is in [`references/page-contract.md`](references/page-contract.md).
+
+## The numbers are estimates
+
+The safe areas in `scripts/profiles.json` are conservative working numbers for normal posts, set in December 2026. They were not measured inside the live apps. Real overlays vary with the phone, font size, caption length and app updates, and published guides disagree by 100 px or more.
+
+To make them exact for your phone, follow "Calibrating From Real Phone Screenshots" in [`references/safe-areas.md`](references/safe-areas.md).
+
+**Paid ads are different.** An ad's call-to-action button covers far more of the bottom, roughly the lowest 35% of the frame. Don't reuse normal-post exports for ads.
+
+## What's in the folder
+
+```text
+SKILL.md                    instructions Claude Code follows
+references/safe-areas.md    every band and zone, in pixels, and how to calibrate
+references/page-contract.md the canvas-page contract and the app-export.json format
+scripts/profiles.json       the safe-area numbers every script reads
+scripts/audit.py            scans a finished video
+scripts/review_png.py       draws the side-by-side review image
+scripts/render_subtitled.py burns captions into clean footage, once per app
+scripts/export.py           exports a canvas page once per app
+scripts/safe_area.js        drop-in helper for canvas pages
+scripts/verify_exports.py   measures finished exports
+scripts/band_sheet.py       contact sheet of the danger bands
+docs/                       example audit & export review screenshots
+evals/evals.json            test prompts for the skill
+```
+
+## License
+
+MIT. See [LICENSE](LICENSE).
+
+Not affiliated with or endorsed by Instagram, TikTok or YouTube.

@@ -1,0 +1,474 @@
+#!/usr/bin/env python3
+"""Check and export a canvas-page video once per platform, each laid out for that platform's safe area.
+
+Copy this file next to the project's page together with an app-export.json (see references/page-contract.md), then:
+
+  python3 export.py                              every app x every variant into <out>/<app>/<variant>/ (or <out>/<app>/ with "flat")
+  python3 export.py tiktok                       one app, all its variants
+  python3 export.py youtube b                    one video
+  python3 export.py --check [app] [variant]      no export: step every frame, list what crosses that app's bands
+  python3 export.py --boxes DIR [app] [variant]  no export: dump every frame's registered boxes (to compare before/after)
+  python3 export.py <app> <variant> --stills DIR --at 0.5 3 12.4 [--safe]   exact stills at those seconds (names first: --at takes every number after it)
+  python3 export.py --diff DIR_A DIR_B [--ignore LABEL ...]                 compare two --boxes dumps
+  python3 export.py --post [app] [variant]       no render: copy configured post files (caption, DM) beside exported videos
+  python3 export.py --review                     no render: build <out>/review.png from existing instagram/tiktok/youtube exports
+
+Optional config settings:
+  "post": {"caption": ..., "dm": ...}  optional caption and DM files placed beside exported videos (null omits one)
+  "apps": ["instagram"]                on a variant: limit which apps it is made, checked, and posted for ("all" takes all)
+  "flat": true                         put videos and variant post files directly in <out>/<app>/ (variant "main" drops suffix)
+  "strip_metadata": true               drop container metadata, chapters, and version tags in the same ffmpeg pass
+
+"all" is the combined-tightest layout; it can be checked, dumped, and stilled but is not exported.
+
+How it works: headless Chrome opens <page>?<variant query>&app=<app>, stops the page's animation clock, draws each frame
+at its exact timestamp once every video has finished seeking, and pipes PNG frames to ffmpeg. Requires `playwright`,
+Google Chrome (`channel="chrome"`), and `ffmpeg`. Serves the project root itself on the configured port, or on a free
+port when that one is taken, so it never captures another server's page. To export from a server you already run on that
+port (for example a dev server that compiles the page), set "use_existing_server": true in app-export.json.
+"""
+import argparse
+import asyncio
+import base64
+import hashlib
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+READY = "() => document.fonts.status === 'loaded' && typeof frame === 'function' && typeof DUR === 'number' && (window.__EXPORT_READY === undefined || window.__EXPORT_READY === true) && (typeof VD !== 'object' || Object.values(VD).every(v => v.readyState >= 2 && v.duration))"
+READY_AWAIT = "async () => { if (window.__EXPORT_READY !== undefined && window.ready && typeof window.ready.then === 'function') await window.ready; }"
+SETUP = "() => { if (typeof loop === 'function') window.loop = () => {}; }"
+SETTLED = "() => typeof VD !== 'object' || Object.values(VD).every(v => !v.seeking && v.readyState >= 2)"
+
+
+def load_config(path):
+    path = path or os.path.join(HERE, "app-export.json")
+    assert os.path.isfile(path), f"no config at {path}; see references/page-contract.md in the app-safe-export skill"
+    c = json.load(open(path))
+    c["_root"] = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(path)), c.get("root", ".")))
+    c.setdefault("port", 8810)
+    c.setdefault("fps", 30)
+    c.setdefault("canvas", "#c")
+    c.setdefault("apps", ["instagram", "tiktok", "youtube"])
+    c.setdefault("audio_gain_db", 0)
+    c.setdefault("crf", 17)
+    c.setdefault("hooks", {})
+    assert c.get("variants"), 'config needs at least one variant, for example {"main": {"query": "", "audio": "mix.wav"}}'
+    assert "variants" not in (c.get("post") or {}), 'a variant\'s own caption or DM goes in "variants.<v>.post", not "post.variants"'
+    for v, d in c["variants"].items():
+        assert not {"caption", "dm"} & set(d), f'variants.{v}: its own caption or DM goes in "variants.{v}.post": {{"caption": ..., "dm": ...}}'
+        assert d.get("apps", c["apps"]) and set(d.get("apps", c["apps"])) <= set(c["apps"]), f'variants.{v}.apps must name one or more of {c["apps"]}'
+    return c
+
+
+def opt(c, v, key):
+    return c["variants"][v].get(key, c.get(key, False))
+
+
+def for_app(c, app, vs):
+    return [v for v in vs if app == "all" or app in c["variants"][v].get("apps", c["apps"])]
+
+
+def port_busy(port):
+    with socket.socket() as s:
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+def serve(c):
+    if c.get("use_existing_server"):
+        assert port_busy(c["port"]), f'"use_existing_server" is set but nothing listens on port {c["port"]}: start that server first'
+        return None
+    if port_busy(c["port"]):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            free = s.getsockname()[1]
+        print(f"port {c['port']} is taken by another server; serving {c['_root']} on port {free} instead", flush=True)
+        c["port"] = free
+    code = (
+        "import http.server, os\n"
+        "class H(http.server.SimpleHTTPRequestHandler):\n"
+        "    def log_message(self, *a): pass\n"
+        "    def send_head(self):\n"
+        "        r = self.headers.get('Range'); p = self.translate_path(self.path)\n"
+        "        if not r or not os.path.isfile(p): return super().send_head()\n"
+        "        size = os.path.getsize(p); a, _, b = r.replace('bytes=', '').partition('-'); a = int(a or 0); b = min(int(b) if b else size - 1, size - 1)\n"
+        "        f = open(p, 'rb'); f.seek(a); self.send_response(206); self.send_header('Content-Type', self.guess_type(p)); self.send_header('Accept-Ranges', 'bytes')\n"
+        "        self.send_header('Content-Range', f'bytes {a}-{b}/{size}'); self.send_header('Content-Length', str(b - a + 1)); self.end_headers(); self._left = b - a + 1; return f\n"
+        "    def copyfile(self, src, dst):\n"
+        "        n = getattr(self, '_left', None)\n"
+        "        if n is None: return super().copyfile(src, dst)\n"
+        "        while n > 0:\n"
+        "            d = src.read(min(65536, n))\n"
+        "            if not d: break\n"
+        "            dst.write(d); n -= len(d)\n"
+        "class S(http.server.ThreadingHTTPServer):\n"
+        "    request_queue_size = 256\n"   # parallel exports of a page that loads many files at once: none is dropped
+        "    allow_reuse_address = True\n"
+        f"S(('127.0.0.1', {c['port']}), H).serve_forever()\n"
+    )
+    p = subprocess.Popen([sys.executable, "-c", code], cwd=c["_root"])
+    time.sleep(1.0)
+    return p
+
+
+def url(c, app, v, safe):
+    q = [x for x in [c["variants"][v].get("query", ""), "" if app == "all" else f"app={app}", "safe" if safe else "", f"fresh={int(time.time())}"] if x]
+    return f"http://127.0.0.1:{c['port']}/{c['page']}?" + "&".join(q)
+
+
+async def open_page(pw, c, app, v, safe=False):
+    b = await pw.chromium.launch(channel="chrome", headless=True, args=["--autoplay-policy=no-user-gesture-required"])
+    pg = await b.new_page(viewport={"width": 1200, "height": 900})
+    await pg.goto(url(c, app, v, safe))
+    ready = c["hooks"].get("ready")
+    await pg.wait_for_function(ready or READY, timeout=120000)
+    if not ready:   # a page that sets __EXPORT_READY: also await its window.ready promise
+        await pg.evaluate(READY_AWAIT)
+    got = await pg.evaluate("() => typeof APP === 'string' ? APP : null")
+    assert got == app, f"the page says its app is {got!r}, not {app!r}"
+    await pg.evaluate(c["hooks"].get("setup", SETUP))
+    await pg.wait_for_timeout(300)
+    return b, pg
+
+
+async def close(b):
+    # Browser teardown can occasionally hang after long renders; bound teardown wait.
+    try:
+        await asyncio.wait_for(b.close(), 20)
+    except Exception:
+        pass
+
+
+async def draw(pg, c, t):
+    settled = c["hooks"].get("settled", SETTLED)
+    await pg.evaluate("t => frame(t)", t)
+    for _ in range(3):
+        await pg.wait_for_function(settled, timeout=30000)
+        await pg.evaluate("t => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => { frame(t); r(); })))", t)
+        if await pg.evaluate(settled):
+            break
+
+
+async def png(pg, c):
+    return base64.b64decode((await pg.evaluate("s => document.querySelector(s).toDataURL('image/png')", c["canvas"])).split(",")[1])
+
+
+async def check(pw, c, app, v):
+    b, pg = await open_page(pw, c, app, v, True)
+    res = await pg.evaluate("""fps => { const out = {}; const n = typeof NFRAMES === "number" ? NFRAMES : Math.round(DUR * fps);
+      for (let i = 0; i < n; i++) { const t = i / fps; frame(t); for (const h of (window.SAFE_HITS || [])) { const k = h.replace(/\\[.*$/, '').trim(); (out[k] = out[k] || { first: t, last: t, n: 0, at: h }); out[k].last = t; out[k].n++; } }
+      return { frames: n, out, safe: typeof SAFE === 'object' ? SAFE : null }; }""", c["fps"])
+    await close(b)
+    s = res["safe"] or {}
+    lines = [f"{app} {v}: {res['frames']} frames, bands top {s.get('top')} bottom {s.get('bottom')} column {s.get('col')}"]
+    for k, o in sorted(res["out"].items(), key=lambda kv: kv[1]["first"]):
+        lines.append(f"  {o['first']:6.2f}-{o['last']:6.2f} s  {o['n']:4d} fr  {o['at']}")
+    if not res["out"]:
+        lines.append("  nothing crosses a band")
+    print("\n".join(lines), flush=True)
+
+
+async def boxes(pw, c, app, v, out):
+    os.makedirs(out, exist_ok=True)
+    b, pg = await open_page(pw, c, app, v, True)
+    res = await pg.evaluate("fps => { const out = []; const n = typeof NFRAMES === 'number' ? NFRAMES : Math.round(DUR * fps); for (let i = 0; i < n; i++) { frame(i / fps); out.push(window.SAFE_BOXES || []); } return out; }", c["fps"])
+    await close(b)
+    s = json.dumps(res)
+    open(os.path.join(out, f"{app}-{v}.json"), "w").write(s)
+    print(f"{app} {v}: {len(res)} frames, {sum(len(f) for f in res)} boxes, {hashlib.sha1(s.encode()).hexdigest()[:12]}", flush=True)
+
+
+def diff(a, b, ignore):
+    for name in sorted(set(os.listdir(a)) & set(os.listdir(b))):
+        A, B = json.load(open(os.path.join(a, name))), json.load(open(os.path.join(b, name)))
+        bad = []
+        labels = set()
+        for i, (fa, fb) in enumerate(zip(A, B)):
+            fa, fb = [x for x in fa if x[0] not in ignore], [x for x in fb if x[0] not in ignore]
+            if fa != fb:
+                bad.append(i)
+                labels |= {x[0] for x in fa + fb if x not in fa or x not in fb}
+        print(f"{name}: " + ("identical" if not bad and len(A) == len(B) else f"{len(bad)} frames differ (frames {bad[0]} to {bad[-1]}), {len(labels)} labels, e.g. {sorted(labels)[:6]}" if bad else f"frame counts differ: {len(A)} and {len(B)}"))
+
+
+async def stills(pw, c, app, v, out, safe, ts):
+    os.makedirs(out, exist_ok=True)
+    b, pg = await open_page(pw, c, app, v, safe)
+    for t in ts:
+        await draw(pg, c, t)
+        open(os.path.join(out, f"{app}-{v}-{t:06.2f}.png"), "wb").write(await png(pg, c))
+    await close(b)
+
+
+def target(c, app, v):
+    flat = opt(c, v, "flat")
+    sub = [] if v in ("", "-", "main") and (flat or len(c["variants"]) == 1) else [v]
+    return os.path.join(c["_root"], c["out"], app, *([] if flat else sub)), "-".join([c["name"], app] + sub)
+
+
+# Optional sidecar post files (caption and DM text) placed beside rendered platform videos.
+POST = (("caption", "caption.txt"), ("dm", "bundle-dm.txt"))
+
+
+def has_post_config(c):
+    if isinstance(c.get("post"), dict):
+        return True
+    return any(isinstance(d.get("post"), dict) for d in c["variants"].values())
+
+
+def post_value(block, kind, app, where):
+    assert kind in block, f'{where} has no "{kind}": give a path, a map by app, or null to leave it out on purpose'
+    val = block[kind]
+    if isinstance(val, dict):
+        assert app in val, f'{where}.{kind} has no entry for {app}: add one (null leaves it out on purpose)'
+        val = val[app]
+    return val
+
+
+def post_plan(c, app, vs):
+    plan = []
+    vs = for_app(c, app, vs)
+    top_post = c.get("post")
+    for kind, _ in POST:
+        shared = [v for v in vs if kind not in (c["variants"][v].get("post") or {})]
+        if shared and isinstance(top_post, dict):
+            plan.append((kind, post_value(top_post, kind, app, "post"), os.path.join(c["_root"], c["out"], app), f"{c['name']}-{app}"))
+        for v in vs:
+            if v not in shared:
+                plan.append((kind, post_value(c["variants"][v]["post"], kind, app, f"variants.{v}.post"), *target(c, app, v)))
+    return plan
+
+
+def check_post(c, apps, vs):
+    for app in apps:
+        plan = post_plan(c, app, vs)
+        dst = [os.path.join(*target(c, app, v)) + ".mp4" for v in for_app(c, app, vs)] + [os.path.join(f, f"{s}-{dict(POST)[k]}") for k, src, f, s in plan if src is not None]
+        assert len(dst) == len(set(dst)), f"{app}: two files would land on one path: {sorted({d for d in dst if dst.count(d) > 1})}"
+        for kind, src, _, _ in plan:
+            if src is None:
+                continue
+            p = os.path.join(c["_root"], src)
+            assert os.path.isfile(p), f"{app} {kind}: {p} does not exist; write it before the export"
+            if kind == "dm" and p.endswith(".json"):
+                assert (json.load(open(p)).get("dmText") or "").strip(), f"{p} holds no dmText"
+
+
+def write_post(c, apps, vs):
+    if not has_post_config(c):
+        return
+    for app in apps:
+        for kind, src, folder, stem in post_plan(c, app, vs):
+            if src is None:
+                print(f"{app}: no {kind} (null in app-export.json)", flush=True)
+                continue
+            src = os.path.join(c["_root"], src)
+            os.makedirs(folder, exist_ok=True)
+            dst = os.path.join(folder, f"{stem}-{dict(POST)[kind]}")
+            if kind == "dm" and src.endswith(".json"):
+                open(dst, "w").write(json.load(open(src))["dmText"].strip() + "\n")
+            else:
+                shutil.copyfile(src, dst)
+            print(f"{app}: {kind} -> {dst}", flush=True)
+
+
+def _find_review_script():
+    candidates = [
+        os.path.join(HERE, "review_png.py"),
+        os.path.expanduser("~/.claude/skills/app-safe-export/scripts/review_png.py"),
+    ]
+    for p in candidates:
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def try_generate_review(c, strict=False):
+    """Build <out>/review.png if primary MP4s exist for instagram, tiktok, and youtube."""
+    req_apps = ("instagram", "tiktok", "youtube")
+    all_vs = list(c["variants"])
+    # Prefer "main", else first variant present across all 3 platforms
+    order = (["main"] if "main" in all_vs else []) + [v for v in all_vs if v != "main"]
+    chosen = None
+    paths = {}
+    for v in order:
+        cand = {}
+        ok = True
+        for app in req_apps:
+            if app not in c["variants"][v].get("apps", c["apps"]):
+                ok = False
+                break
+            folder, stem = target(c, app, v)
+            mp4 = os.path.join(folder, stem + ".mp4")
+            if not os.path.isfile(mp4):
+                ok = False
+                break
+            cand[app] = mp4
+        if ok:
+            chosen = v
+            paths = cand
+            break
+
+    if not chosen:
+        if strict:
+            print("review skipped: need exported instagram, tiktok, and youtube MP4s for a shared variant", flush=True)
+        return
+
+    script = _find_review_script()
+    if not script:
+        msg = "review skipped: review_png.py not found alongside export.py or in ~/.claude/skills/app-safe-export/scripts/"
+        if strict:
+            raise FileNotFoundError(msg)
+        print(msg, flush=True)
+        return
+
+    out_png = os.path.join(c["_root"], c["out"], "review.png")
+    cmd = [
+        sys.executable, script,
+        "--mode", "export",
+        "--instagram", paths["instagram"],
+        "--tiktok", paths["tiktok"],
+        "--youtube", paths["youtube"],
+        "--out", out_png,
+        "--title", c["name"],
+    ]
+    try:
+        subprocess.run(cmd, check=True)
+    except Exception as exc:
+        if strict:
+            raise
+        print(f"review.png generation skipped ({exc})", flush=True)
+
+
+STRIP = ["-map_metadata", "-1", "-map_chapters", "-1", "-fflags", "+bitexact", "-flags:v", "+bitexact", "-flags:a", "+bitexact"]
+
+
+async def export(pw, c, app, v):
+    folder, stem = target(c, app, v)
+    os.makedirs(folder, exist_ok=True)
+    out = os.path.join(folder, stem + ".mp4")
+    tmp = out + ".part.mp4"
+    audio = c["variants"][v].get("audio")
+    audio = os.path.join(c["_root"], audio) if audio else None
+    b, pg = await open_page(pw, c, app, v)
+    fps = c["fps"]
+    n = await pg.evaluate("fps => typeof NFRAMES === 'number' ? NFRAMES : Math.round(DUR * fps)", fps)   # the page's own NFRAMES when it sets one
+    cmd = ["ffmpeg", "-v", "error", "-y", "-f", "image2pipe", "-framerate", str(fps), "-c:v", "png", "-i", "-"] + (["-i", audio] if audio else []) + ["-map", "0:v"] + (["-map", "1:a"] if audio else [])
+    cmd += [
+        "-c:v", "libx264", "-preset", "slow", "-crf", str(c["crf"]), "-profile:v", "high", "-pix_fmt", "yuv420p",
+        "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709",
+        "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+    ]
+    if audio:
+        cmd += ["-af", f"volume={c['audio_gain_db']}dB", "-c:a", "aac", "-b:a", "256k", "-ar", "48000"]
+    if opt(c, v, "strip_metadata"):
+        cmd += STRIP
+    cmd += ["-t", f"{n / fps:.6f}", "-movflags", "+faststart", tmp]   # -t, never -shortest: -shortest can drop final frames
+    ff = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+    t0 = time.time()
+    for i in range(n):
+        await draw(pg, c, i / fps)
+        ff.stdin.write(await png(pg, c))
+        if i and i % 300 == 0:
+            print(f"{app} {v}: frame {i} of {n}, {time.time() - t0:.0f} s", flush=True)
+    ff.stdin.close()
+    code = await asyncio.get_event_loop().run_in_executor(None, ff.wait)
+    assert code == 0, f"ffmpeg failed on {app} {v}"
+    os.replace(tmp, out)
+    print(f"{app} {v}: done, {n} frames, {time.time() - t0:.0f} s -> {out}", flush=True)
+    await close(b)
+
+
+async def main():
+    ap = argparse.ArgumentParser(add_help=True, description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--config")
+    ap.add_argument("--port", type=int, help="serve on this port instead of the config's")
+    ap.add_argument("--check", action="store_true")
+    ap.add_argument("--boxes")
+    ap.add_argument("--stills")
+    ap.add_argument("--at", nargs="*", type=float, default=[])
+    ap.add_argument("--safe", action="store_true")
+    ap.add_argument("--diff", nargs=2)
+    ap.add_argument("--ignore", nargs="*", default=[])
+    ap.add_argument("names", nargs="*")
+    ap.add_argument("--post", action="store_true", help="no render: copy configured post files beside exported videos")
+    ap.add_argument("--review", action="store_true", help="no render: generate <out>/review.png from existing platform exports")
+    ap.add_argument("--no-review", action="store_true", help="skip auto-generating <out>/review.png after export")
+    ap.add_argument("--job", nargs=2, help=argparse.SUPPRESS)
+    a = ap.parse_args()
+
+    if a.diff:
+        diff(a.diff[0], a.diff[1], set(a.ignore))
+        return
+
+    c = load_config(a.config)
+    if a.port:
+        c["port"] = a.port
+    known_apps = c["apps"] + ["all"]
+    variants = list(c["variants"])
+    bad = [x for x in a.names if x not in known_apps and x not in variants]
+    assert not bad, f"unknown: {bad}. Apps: {known_apps}. Variants: {variants}."
+    apps = [x for x in a.names if x in known_apps] or c["apps"]
+    vs = [x for x in a.names if x in variants] or variants
+    assert any(for_app(c, x, vs) for x in apps), f'none of {vs} is made for {apps}: see each variant\'s "apps"'
+
+    if a.review:
+        try_generate_review(c, strict=True)
+        return
+
+    if a.post:
+        if not has_post_config(c):
+            print("no 'post' block in config; nothing to write", flush=True)
+            return
+        have = [x for x in apps if x != "all" and any(os.path.isfile(os.path.join(*target(c, x, v)) + ".mp4") for v in for_app(c, x, vs))]
+        for x in apps:
+            if x not in have and x != "all":
+                print(f"{x}: no exported video yet, skipped", flush=True)
+        check_post(c, have, vs)
+        write_post(c, have, vs)
+        return
+
+    from playwright.async_api import async_playwright
+
+    exporting = not (a.check or a.boxes or a.stills)
+    if a.job:
+        async with async_playwright() as pw:
+            await export(pw, c, a.job[0], a.job[1])
+        os._exit(0)
+
+    srv = serve(c)
+    try:
+        if exporting:
+            assert "all" not in apps, "exports are per app; 'all' is for --check, --boxes, and --stills"
+            check_post(c, apps, vs)
+            cfg = os.path.abspath(a.config or os.path.join(HERE, "app-export.json"))
+            failed = []
+            for app in apps:
+                procs = [(v, await asyncio.create_subprocess_exec(sys.executable, os.path.abspath(__file__), "--config", cfg, "--port", str(c["port"]), "--job", app, v)) for v in for_app(c, app, vs)]
+                for v, p in procs:
+                    if await p.wait() != 0:
+                        failed.append(f"{app} {v}")
+            assert not failed, f"these exports failed: {failed}"
+            write_post(c, apps, vs)
+            if not a.no_review:
+                try_generate_review(c, strict=False)
+            return
+        async with async_playwright() as pw:
+            for app in apps:
+                job = (
+                    (lambda v: check(pw, c, app, v)) if a.check
+                    else (lambda v: boxes(pw, c, app, v, a.boxes)) if a.boxes
+                    else (lambda v: stills(pw, c, app, v, a.stills, a.safe, a.at))
+                )
+                await asyncio.gather(*[job(v) for v in for_app(c, app, vs)])
+    finally:
+        if srv:
+            srv.terminate()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

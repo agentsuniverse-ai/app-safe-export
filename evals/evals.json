@@ -1,0 +1,29 @@
+{
+  "skill_name": "app-safe-export",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Check this finished vertical short at ./clip-final.mp4. Will any of my captions, opening hook, or graphics get hidden by Instagram Reels, TikTok, or YouTube Shorts UI?",
+      "expected_output": "Runs audit mode (Mode A) using scripts/audit.py with --save-stills, visually inspects frames across all danger and placement zones (top, bottom, right+bottom UI L-zone, side bleed, hook, eyeline, captions, graphics), writes verified issues.json and review-report.md, generates ONE side-by-side 3-platform review.png in clip-final-safe-review/review.png, states conservative-estimate disclaimer, and explains what source files are needed to fix baked-in issues.",
+      "files": []
+    },
+    {
+      "id": 2,
+      "prompt": "My HTML5 canvas video project is in ./demo-reel/index.html. Adapt the layout for Instagram Reels, TikTok, and YouTube Shorts so nothing gets covered, and export all three platforms.",
+      "expected_output": "Runs Mode B1: audits current layout, takes a backup/restore point, integrates scripts/safe_area.js with per-platform profiles and placement zones, verifies --boxes diff on 'all', --check on every frame, and --stills --safe visually, exports into <out>/{instagram,tiktok,youtube}/, measures the rendered MP4s with verify_exports.py and audit.py, generates and visually verifies ONE final <out>/review.png, and writes review-report.md.",
+      "files": []
+    },
+    {
+      "id": 3,
+      "prompt": "I have clean 9:16 talking-head footage at ./raw-talk.mp4 and captions at ./raw-talk.srt, plus I want the opening hook 'Stop wasting hours on manual edits'. Render platform-safe versions for Instagram, TikTok, and YouTube.",
+      "expected_output": "Runs Mode B3 via scripts/render_subtitled.py placing captions inside each platform's caption sweet spot and the hook inside each platform's hook zone from scripts/profiles.json, outputs MP4s into <out>/{instagram,tiktok,youtube}/, verifies rendered MP4s and frame-count parity, and produces ONE final <out>/review.png visually checked before reporting.",
+      "files": []
+    },
+    {
+      "id": 4,
+      "prompt": "We are running our product promo vertical video as a paid Instagram Reel ad with a Shop Now CTA button next week. Can I reuse our normal Instagram export?",
+      "expected_output": "Stops and warns that the normal-post Instagram profile (bottom 420 px / y=1500) is insufficient for paid ads because CTA buttons expand the bottom danger band to roughly 35% (672 px, starting at y=1248). Identifies what would be covered below y=1248 and recommends a dedicated ads-profile layout pass.",
+      "files": []
+    }
+  ]
+}

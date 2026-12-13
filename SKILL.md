@@ -1,0 +1,171 @@
+---
+name: app-safe-export
+description: Audit and export 9:16 vertical videos so Instagram Reels, TikTok, and YouTube Shorts UI overlays never cover captions, hooks, faces, or graphics. Use when checking or auditing a rendered vertical video (.mp4/.mov/.webm) for safe zones, covered captions, cut-off text, or platform UI overlap; when fixing and exporting per-platform builds into instagram/, tiktok/, and youtube/ folders; when burning safe-zone-aware .srt/.ass subtitles onto clean footage; or when generating a side-by-side 3-platform visual review PNG.
+---
+
+# App-Safe 9:16 Export & Audit
+
+Instagram Reels, TikTok, and YouTube Shorts each draw different UI overlays over a 9:16 video: a top bar, a bottom handle/caption block, and a right-edge button column forming a lower-right **L-zone**. A single one-size-fits-all layout wastes usable space, while an unadjusted layout gets captions, hooks, or graphics covered by app buttons.
+
+Read `references/safe-areas.md` before quoting any pixel figures. All working coordinates live in `scripts/profiles.json` on a `1080 × 1920` canvas.
+
+**Requirements:** Python 3.9+ with `Pillow` and `numpy`, and `ffmpeg` + `ffprobe` on the PATH. Mode B1 (canvas pages) also needs `playwright` and Google Chrome installed. If one is missing, tell the user what to install (`pip install -r requirements.txt`) before running anything.
+
+## Honest Uncertainty & Paid Ads Check (Always Apply)
+
+- **Conservative estimates, not live app previews:** Organic normal-post UI sizes vary across phones, OS font settings, caption lengths, and app updates. Always state in your report that profiles are conservative working estimates (set December 2026) and were not previewed inside native mobile apps, and offer phone-screenshot calibration (`references/safe-areas.md`).
+- **Paid ads stop-check:** If the video will run as a **paid ad** with a CTA button (e.g., *Learn More* / *Shop Now*), stop and warn the user: normal-post profiles do not clear ad buttons (~35% / `672 px` bottom band, starting at `y = 1248`). Run an ads-specific layout pass instead of reusing normal-post exports.
+
+---
+
+## Mode Routing
+
+Choose the mode that matches what the user provided:
+
+| Input | Mode | Deliverable |
+|---|---|---|
+| Rendered video only (`.mp4`, `.mov`, `.webm`) | **Mode A — Audit** | `<name>-safe-review/review.png` (all 3 platforms side by side) + `review-report.md` |
+| Editable source (HTML5 canvas, Remotion/React/Python code, or clean footage + `.srt`/`.ass`) | **Mode B — Fix & Export** | `<name>-safe-export/{instagram,tiktok,youtube}/` + ONE final `review.png` + `review-report.md` |
+
+---
+
+## Mode A — Rendered Video Audit (No Source Available)
+
+When you only have a rendered video, audit it thoroughly across Instagram Reels, TikTok, and YouTube Shorts without pretending baked-in pixels can be moved.
+
+### 1. Run automated scan & extract inspection frames
+```bash
+python3 <skill>/scripts/audit.py path/to/video.mp4 \
+  --out <name>-safe-review --every 0.5 --save-stills
+```
+This probes resolution, 9:16 aspect ratio, frame count, and audio loudness (`LUFS` / `dBFS`), detects crisp text/graphic intrusions into each platform's danger bands, and writes `audit.json` plus unobstructed `inspect-frames.png`.
+
+### 2. Visually inspect every zone
+Open `inspect-frames.png` (and additional timestamps if needed) with your vision tool and verify what automated scanning alone cannot judge:
+- **Danger Perimeter:** Top bar (`y < top`), Bottom UI (`y > bottom`), Side bleed (`x < 65` or `x > 1015`).
+- **Right + Bottom UI L-Zone:** Anything below `y = 880` crossing `x > col` (IG `940`, TT `930`, YT `960`).
+- **Text Hook Zone:** Does the opening title sit cleanly inside `zones.hook` without hitting the top bar or covering the speaker's forehead/eyes?
+- **Eyeline Guide:** On talking-head clips, are eyes aligned near `y = 700` (`620–780`) and free of text/graphics?
+- **Caption Sweet Spot & Anti-Zones:** Do captions sit inside `zones.captions` — clear of the bottom bar, below the speaker's face, and narrower than `col`?
+- **Image / Graphic Zones:** Are charts, screenshots, badges, and callouts readable and inside `imageTop` / `imageMid`?
+
+### 3. Write verified `issues.json` and `review-report.md`
+Merge automated hits with your visual findings into `<name>-safe-review/issues.json` (schema below), dropping false positives and adding semantic issues (misplaced hooks, eyeline obstructions, tiny unreadable labels, wrong aspect ratio). Write `<name>-safe-review/review-report.md` listing every problem with timestamps, affected platforms, and exact pixel fixes.
+
+### 4. Generate ONE final `review.png` and inspect it
+```bash
+python3 <skill>/scripts/review_png.py --mode audit \
+  --video path/to/video.mp4 \
+  --issues <name>-safe-review/issues.json \
+  --out <name>-safe-review/review.png \
+  --title "<video name>"
+```
+Open `review.png` with your vision tool to verify that callout boxes, timestamps, and findings text are clean and legible.
+
+### 5. Report clearly
+- State every violation per platform with timestamps and fixes, and link `review.png` + `review-report.md`.
+- Explicitly note that **baked-in text, captions, and overlays cannot be repositioned without the source**; tell the user what to provide to switch to Mode B (source project, clean video + `.srt`/`.ass` subtitles, or editable canvas/Remotion/Python files).
+
+---
+
+## Mode B — Editable / Unrendered Source (Fix, Export & Verify)
+
+Pick the pipeline that matches the source:
+- **B1 — HTML5 Canvas / Web page:** Follow `references/page-contract.md` (`scripts/safe_area.js` + `scripts/export.py`).
+- **B2 — Remotion / Motion Canvas / React / Python video code:** Read `scripts/profiles.json` directly, parameterize layout per platform (`instagram`, `tiktok`, `youtube`), and render all 3 builds.
+- **B3 — Clean Footage + `.srt`/`.ass` Subtitles (+ optional `--hook-text`):** Render all 3 builds directly with `scripts/render_subtitled.py`:
+  ```bash
+  python3 <skill>/scripts/render_subtitled.py \
+    --video clean.mp4 --subtitles subs.srt \
+    --hook-text "Optional hook line" \
+    --out-dir ./<name>-safe-export --name <name>
+  ```
+
+### Standard Mode B Workflow
+
+1. **Audit before editing:** Inspect the current layout (`audit.py` on an existing render, or `export.py --check` + `--stills --safe` on a canvas page) so you know every element crossing a danger band.
+2. **Create a backup / restore point:** Back up source files and any pre-existing exports before modifying them.
+3. **Adapt layout per platform using `scripts/profiles.json`:**
+   - Start from `all` (tightest edges), then let each platform reclaim its available space.
+   - Anchor hooks inside `zones.hook`, captions inside `zones.captions`, and eyeline near `y = 700`.
+   - Re-anchor, wrap, or narrow cards instead of uniformly shrinking scenes; keep edit timing and audio untouched.
+   - For B1 canvas pages, verify `--boxes` diff on `all`, run `export.py --check` on every frame/app/variant, and visually check `--stills --safe` for element-on-element overlaps before exporting.
+4. **Render all 3 platforms into ONE clean output directory:**
+   ```text
+   <name>-safe-export/
+   ├── review.png           # Single final review PNG showing Instagram, TikTok, YouTube side by side
+   ├── review-report.md     # Full audit, layout changes, and measured file specs
+   ├── instagram/
+   │   └── <name>-instagram.mp4
+   ├── tiktok/
+   │   └── <name>-tiktok.mp4
+   └── youtube/
+       └── <name>-youtube.mp4
+   ```
+5. **Verify the ACTUAL rendered MP4 files (never trust page checks alone):**
+   ```bash
+   python3 <skill>/scripts/verify_exports.py <name>-safe-export --json
+   python3 <skill>/scripts/audit.py <name>-safe-export/instagram/<name>-instagram.mp4 --apps instagram --out <tmp>
+   python3 <skill>/scripts/audit.py <name>-safe-export/tiktok/<name>-tiktok.mp4 --apps tiktok --out <tmp>
+   python3 <skill>/scripts/audit.py <name>-safe-export/youtube/<name>-youtube.mp4 --apps youtube --out <tmp>
+   ```
+   Confirm identical frame counts (`round(DUR * fps)`) across all 3 platforms, measured loudness/true peak, and zero danger-band intrusions. If any issue remains, fix and re-render before finishing.
+6. **Generate ONE final `review.png` and inspect it visually:**
+   ```bash
+   python3 <skill>/scripts/review_png.py --mode export \
+     --instagram <name>-safe-export/instagram/<name>-instagram.mp4 \
+     --tiktok <name>-safe-export/tiktok/<name>-tiktok.mp4 \
+     --youtube <name>-safe-export/youtube/<name>-youtube.mp4 \
+     --issues <tmp>/verified-issues.json \
+     --out <name>-safe-export/review.png \
+     --title "<name>"
+   ```
+   Open `<name>-safe-export/review.png` with your vision tool to confirm every platform column is clean and accurate, write `review-report.md`, remove scratch files, and report measured specs + the uncertainty disclaimer.
+
+---
+
+## `issues.json` Schema (for `review_png.py`)
+
+```json
+{
+  "title": "Video Title",
+  "reviewer": "agent",
+  "hero_time": 4.5,
+  "strip_times": [1.0, 6.0, 13.5],
+  "platforms": {
+    "instagram": {
+      "status": "FAIL",
+      "hero_time": 4.5,
+      "strip_times": [1.0, 4.5, 13.5],
+      "issues": [
+        {
+          "id": 1,
+          "severity": "fail",
+          "zone": "bottom_danger",
+          "t_start": 3.5,
+          "t_end": 7.0,
+          "t_peak": 4.5,
+          "bbox": [180, 1470, 900, 1590],
+          "message": "Captions extend to y=1590, covered by Instagram's bottom UI (y=1500).",
+          "fix": "Move captions into Instagram's caption sweet spot (y=1180-1460)."
+        }
+      ],
+      "notes": ["Optional bullet notes shown in the platform card."]
+    },
+    "tiktok": { "status": "PASS", "issues": [], "notes": [] },
+    "youtube": { "status": "PASS", "issues": [], "notes": [] }
+  }
+}
+```
+Valid `zone` values: `top_danger`, `bottom_danger`, `right_ui_l_zone`, `side_bleed`, `caption_placement`, `hook_placement`, `eyeline`, `image_placement`, `aspect_ratio`, `parity`. `bbox` is `[x0, y0, x1, y1]` on `1080 × 1920` (or `null` for whole-frame issues like `aspect_ratio`).
+
+---
+
+## Common Pitfalls to Avoid
+
+- **Exporting one `all` layout for every platform:** Instagram has the tallest top band (`290 px`) while TikTok has the tallest bottom band (`480 px`). Exporting per platform lets TikTok and YouTube reclaim significant vertical space instead of cramming every build into the tightest overlap.
+- **Trusting automated checks without visual inspection:** Box checks cannot spot two elements colliding with each other, captions sitting over a speaker's mouth, or tiny unreadable text. Always inspect stills and `review.png`.
+- **Using `-shortest` when muxing audio:** `-shortest` can silently drop final video frames. Always pass exact `-t` duration (as `export.py` does) and verify identical frame counts across platforms.
+- **Quoting unmeasured loudness or peak values:** Always measure final MP4s with `verify_exports.py`.
+- **Silently falling back on a misspelled platform name:** Unknown `?app=` values must throw an error so duplicate builds never slip into platform folders.
+- **Overloading headless browser concurrency:** On canvas exports, run at most three parallel browser processes per machine and isolate each export in its own process so teardown stalls cannot block other builds.

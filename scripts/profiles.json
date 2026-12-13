@@ -1,0 +1,77 @@
+{
+  "_note": "Conservative normal-post safe-area profiles and placement zones on a 1080 x 1920 (9:16) frame. top: px covered at top. bottom: y where the bottom danger band begins. col: x where the right button column begins (from colTop down). All zone boxes are [x0, y0, x1, y1]. See references/safe-areas.md.",
+  "width": 1080,
+  "height": 1920,
+  "left": 65,
+  "right": 1015,
+  "colTop": 880,
+  "labels": {
+    "instagram": "Instagram Reels",
+    "tiktok": "TikTok",
+    "youtube": "YouTube Shorts",
+    "all": "All Platforms"
+  },
+  "paid_ads": {
+    "bottom_pct": 35,
+    "bottom_y": 1248,
+    "note": "Paid ads with CTA buttons cover roughly 35% (672 px) from the bottom on 1080 x 1920. Use an ads-specific layout pass rather than normal-post profiles."
+  },
+  "profiles": {
+    "all": {
+      "top": 290,
+      "bottom": 1440,
+      "col": 930,
+      "zones": {
+        "safe": [65, 290, 930, 1440],
+        "hook": [150, 310, 930, 560],
+        "eyeline": 700,
+        "eyelineBand": [620, 780],
+        "captions": [150, 1120, 930, 1400],
+        "imageTop": [150, 310, 930, 600],
+        "imageMid": [150, 980, 930, 1400]
+      }
+    },
+    "instagram": {
+      "top": 290,
+      "bottom": 1500,
+      "col": 940,
+      "zones": {
+        "safe": [65, 290, 940, 1500],
+        "hook": [140, 310, 940, 560],
+        "eyeline": 700,
+        "eyelineBand": [620, 780],
+        "captions": [140, 1180, 940, 1460],
+        "imageTop": [140, 310, 940, 620],
+        "imageMid": [140, 1020, 940, 1460]
+      }
+    },
+    "tiktok": {
+      "top": 180,
+      "bottom": 1440,
+      "col": 930,
+      "zones": {
+        "safe": [65, 180, 930, 1440],
+        "hook": [150, 210, 930, 520],
+        "eyeline": 700,
+        "eyelineBand": [620, 780],
+        "captions": [150, 1120, 930, 1400],
+        "imageTop": [150, 210, 930, 580],
+        "imageMid": [150, 980, 930, 1400]
+      }
+    },
+    "youtube": {
+      "top": 210,
+      "bottom": 1540,
+      "col": 960,
+      "zones": {
+        "safe": [65, 210, 960, 1540],
+        "hook": [120, 240, 960, 540],
+        "eyeline": 700,
+        "eyelineBand": [620, 780],
+        "captions": [120, 1220, 960, 1500],
+        "imageTop": [120, 240, 960, 600],
+        "imageMid": [120, 1040, 960, 1500]
+      }
+    }
+  }
+}
