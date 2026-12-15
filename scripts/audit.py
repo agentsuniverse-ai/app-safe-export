@@ -458,7 +458,7 @@ def _save_inspect_sheet(frames, out_path):
 # A hit's own crossing is judged on the full-size frame: rendered text, cards and box strokes change in one pixel step, the
 # camera picture over several (lens, motion, compression). CRISP_STEP: share of a 4 px edge one pixel step must carry to count
 # as crisp. Below CAMERA_CRISP crisp edges, a hit is labelled "camera" (likely camera picture): on talking-head footage camera
-# hits measured 0.00 to 0.05 and real text and boxes 0.47 to 0.57. A label, never a drop: every hit stays listed for review.
+# hits measured 0.00 to 0.13 and real text and boxes 0.38 to 0.57. A label, never a drop: every hit stays listed for review.
 CRISP_STEP, CAMERA_CRISP, STRONG_EDGE = 0.9, 0.15, 48.0
 
 
