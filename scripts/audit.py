@@ -2,12 +2,17 @@
 """Automated 9:16 safe-zone auditor for any rendered video (.mp4, .mov, .webm).
 
   audit.py VIDEO [--apps instagram,tiktok,youtube] [--every 0.5] [--out DIR]
-           [--profiles FILE] [--layout auto|talking-head|graphics] [--save-stills]
+           [--profiles FILE] [--layout auto|talking-head|graphics] [--save-stills] [--no-faces]
 
 Probes video metadata and audio loudness, checks 9:16 aspect ratio and resolution,
 detects crisp text/graphic intrusions into each platform's danger bands (top bar,
 bottom caption bar, right+bottom UI L-zone, side bleed), clusters detections over time,
 and writes <out>/audit.json (plus optional <out>/inspect-frames.png for visual review).
+
+Everything it finds is a RAW HIT, not a verdict: a platform with hits is "NEEDS REVIEW", never FAIL, and one without is
+"NO RAW HITS", never PASS. Each hit is labelled "graphic" (crisp edges: text, cards, boxes), "camera" (soft edges: a hand,
+a microphone, the room; likely camera picture) or "face" (a face OpenCV found under a band, when OpenCV is installed).
+Only a verified issues.json, written after looking at every hit, carries PASS, WARN or FAIL (see SKILL.md).
 """
 import argparse
 import glob
@@ -380,9 +385,9 @@ def _pick_recommended_times(duration, issues, activity_by_t):
 
     # Hero: peak of highest-severity / deepest issue, else most active middle frame
     if issues:
-        ranked = sorted(
+        ranked = sorted(   # text and graphics before the likely camera picture
             issues,
-            key=lambda it: (0 if it["severity"] == "fail" else 1, -it.get("_intrusion", 0), it["t_peak"]),
+            key=lambda it: (it.get("kind") == "camera", 0 if it["severity"] == "fail" else 1, -it.get("_intrusion", 0), it["t_peak"]),
         )
         hero = round(ranked[0]["t_peak"], 2)
     elif activity_by_t:
@@ -401,7 +406,7 @@ def _pick_recommended_times(duration, issues, activity_by_t):
     for lo, hi, default_t in thirds:
         in_bin = [it for it in issues if lo <= it["t_peak"] < hi]
         if in_bin:
-            best = sorted(in_bin, key=lambda it: (0 if it["severity"] == "fail" else 1, -it.get("_intrusion", 0)))[0]
+            best = sorted(in_bin, key=lambda it: (it.get("kind") == "camera", 0 if it["severity"] == "fail" else 1, -it.get("_intrusion", 0)))[0]
             strip.append(round(best["t_peak"], 2))
         else:
             strip.append(default_t)
@@ -450,6 +455,92 @@ def _save_inspect_sheet(frames, out_path):
     return out_path
 
 
+# A hit's own crossing is judged on the full-size frame: rendered text, cards and box strokes change in one pixel step, the
+# camera picture over several (lens, motion, compression). CRISP_STEP: share of a 4 px edge one pixel step must carry to count
+# as crisp. Below CAMERA_CRISP crisp edges, a hit is labelled "camera" (likely camera picture): on talking-head footage camera
+# hits measured 0.00 to 0.05 and real text and boxes 0.47 to 0.57. A label, never a drop: every hit stays listed for review.
+CRISP_STEP, CAMERA_CRISP, STRONG_EDGE = 0.9, 0.15, 48.0
+
+
+def _band_region(zone, bbox, S):
+    """The part of a hit's box that lies inside the band it crosses."""
+    x0, y0, x1, y1 = bbox
+    if zone == "top_danger":
+        return [x0, y0, x1, min(y1, S["top"])]
+    if zone == "bottom_danger":
+        return [x0, max(y0, S["bottom"]), x1, y1]
+    if zone == "right_ui_l_zone":
+        return [max(x0, S["col"]), max(y0, S["colTop"]), x1, min(y1, S["bottom"])]
+    if zone == "side_bleed":
+        return [x0, y0, min(x1, S["left"]), y1] if x0 < S["left"] else [max(x0, S["right"]), y0, x1, y1]
+    return list(bbox)
+
+
+def edge_crispness(im, region):
+    """(strong edges, share of them that are one-pixel steps) inside region [x0, y0, x1, y1] of a 1080x1920 RGB image."""
+    a = np.asarray(im, dtype=np.float32)
+    sx, sy = a.shape[1] / 1080.0, a.shape[0] / 1920.0
+    x0, y0, x1, y1 = [int(round(v)) for v in (region[0] * sx, region[1] * sy, region[2] * sx, region[3] * sy)]
+    c = a[max(0, y0 - 3):max(0, y1 + 3), max(0, x0 - 3):max(0, x1 + 3)]
+    if c.shape[0] < 8 or c.shape[1] < 8:
+        return 0, 0.0
+    ratios = []
+    for arr in (c, c.transpose(1, 0, 2)):
+        d1 = np.abs(arr[:, 1:] - arr[:, :-1])                  # one-pixel steps
+        d4 = np.abs(arr[:, 4:] - arr[:, :-4])                  # the same edge over 4 px
+        step = np.maximum.reduce([d1[:, 0:-3], d1[:, 1:-2], d1[:, 2:-1], d1[:, 3:]])
+        k = d4.argmax(axis=2)[..., None]                       # judge each spot on its strongest colour channel
+        d4c, stc = np.take_along_axis(d4, k, 2)[..., 0], np.take_along_axis(step, k, 2)[..., 0]
+        m = d4c >= STRONG_EDGE
+        ratios.append(stc[m] / d4c[m])
+    r = np.concatenate(ratios)
+    return int(r.size), (float((r >= CRISP_STEP).mean()) if r.size else 0.0)
+
+
+def _classify_hit(cl, S, video_path, duration, cache):
+    """("graphic" or "camera", crisp share) for one raw hit, judged on up to three full-size frames of its span."""
+    region = _band_region(cl["zone"], cl["bbox"], S)
+    best = 0.0
+    for t in sorted({round(cl["t_start"], 2), round(cl["t_peak"], 2), round(cl["t_end"], 2)}):
+        if t not in cache:
+            if len(cache) >= 24:
+                cache.pop(next(iter(cache)))
+            cache[t] = extract_frame_at(video_path, t, duration)
+        best = max(best, edge_crispness(cache[t], region)[1])
+        if best >= CAMERA_CRISP:
+            break
+    return ("graphic" if best >= CAMERA_CRISP else "camera"), best
+
+
+def _face_detector():
+    """OpenCV's bundled frontal-face detector, or (None, why) when OpenCV is not installed. Never a required dependency."""
+    try:
+        import cv2
+    except Exception:
+        return None, "OpenCV is not installed (optional: pip install opencv-python-headless)"
+    casc = cv2.CascadeClassifier(os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml"))
+    if casc.empty():
+        return None, "OpenCV's face model did not load"
+    return (cv2, casc), None
+
+
+def _detect_faces(det, im540):
+    """Face boxes on 1080x1920 for one 540x960 frame. A box whose middle holds almost no skin-coloured pixels (by colour
+    only, Cr/Cb, above a low brightness floor) is dropped: on dark graphics the detector finds large false faces. A face
+    in a very dark shot can be dropped too; the report says faces are not fully checked either way."""
+    cv2, casc = det
+    rgb = np.asarray(im540)
+    g = cv2.equalizeHist(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY))
+    found = casc.detectMultiScale(g, scaleFactor=1.1, minNeighbors=8, minSize=(36, 36))
+    out = []
+    for (x, y, w, h) in (found if len(found) else []):
+        mid = cv2.cvtColor(np.ascontiguousarray(rgb[y + h // 4:y + h - h // 4, x + w // 4:x + w - w // 4]), cv2.COLOR_RGB2YCrCb)
+        lum, cr, cb = mid[..., 0].astype(int), mid[..., 1].astype(int), mid[..., 2].astype(int)
+        if ((lum >= 40) & (cr >= 133) & (cr <= 173) & (cb >= 77) & (cb <= 127)).mean() >= 0.2:
+            out.append([int(x) * 2, int(y) * 2, int(x + w) * 2, int(y + h) * 2])
+    return out
+
+
 def audit_video(
     video_path,
     apps=("instagram", "tiktok", "youtube"),
@@ -457,8 +548,9 @@ def audit_video(
     profiles_path=None,
     layout="auto",
     save_stills_path=None,
+    faces=True,
 ):
-    """Run full automated safe-zone audit on video_path and return structured audit dict."""
+    """Run the automated safe-zone scan on video_path and return the audit dict: raw hits needing review, never a verdict."""
     P = load_profiles(profiles_path)
     labels = P.get("labels") or {}
     meta = probe_video(video_path)
@@ -477,6 +569,8 @@ def audit_video(
             _save_inspect_sheet(sampled, save_stills_path)
 
         feats = [_compute_frame_features(im) for _, im in sampled]
+        det, face_note = _face_detector() if faces else (None, "turned off (--no-faces)")
+        face_boxes = [(t, _detect_faces(det, im)) for t, im in sampled] if det else []
 
     if layout == "auto":
         avg_flat = float(np.mean([f["flat_frac"] for f in feats])) if feats else 0.0
@@ -507,6 +601,7 @@ def audit_video(
         activity_by_t.append((t, sum((b[2] - b[0]) * (b[3] - b[1]) for b in boxes)))
 
     platforms_out = {}
+    frame_cache = {}
     for app in apps:
         assert app in P["profiles"], f"unknown app {app}; known: {list(P['profiles'])}"
         prof = P["profiles"][app]
@@ -514,38 +609,42 @@ def audit_video(
         Z = prof.get("zones") or {}
         label = labels.get(app, app.title())
 
-        # Collect raw detections per zone and cluster across time
+        # Collect raw detections per zone and cluster across time (faces apart from text and graphics)
         clusters = []  # list of dicts
-        for t, boxes in frame_boxes:
-            for b in boxes:
-                for zone, sev, intr in _evaluate_box_against_profile(b, S):
-                    matched = None
-                    for cl in clusters:
-                        if cl["zone"] == zone and (t - cl["t_end"]) <= max(every * 2.2, 1.2):
-                            if _boxes_overlap_similar(cl["bbox"], b):
-                                matched = cl
-                                break
-                    if matched is None:
-                        clusters.append({
-                            "zone": zone,
-                            "severity": sev,
-                            "t_start": t,
-                            "t_end": t,
-                            "t_peak": t,
-                            "bbox": list(b),
-                            "_intrusion": intr,
-                            "_peak_area": (b[2] - b[0]) * (b[3] - b[1]),
-                        })
-                    else:
-                        matched["t_end"] = t
-                        if sev == "fail":
-                            matched["severity"] = "fail"
-                        area = (b[2] - b[0]) * (b[3] - b[1])
-                        if intr > matched["_intrusion"] or (intr == matched["_intrusion"] and area > matched["_peak_area"]):
-                            matched["_intrusion"] = intr
-                            matched["_peak_area"] = area
-                            matched["t_peak"] = t
-                            matched["bbox"] = list(b)
+        for kind, per_frame in (("scan", frame_boxes), ("face", face_boxes)):
+            for t, boxes in per_frame:
+                for b in boxes:
+                    for zone, sev, intr in _evaluate_box_against_profile(b, S):
+                        matched = None
+                        for cl in clusters:
+                            if cl["zone"] == zone and cl["_kind"] == kind and (t - cl["t_end"]) <= max(every * 2.2, 1.2):
+                                if _boxes_overlap_similar(cl["bbox"], b):
+                                    matched = cl
+                                    break
+                        if matched is None:
+                            clusters.append({
+                                "zone": zone,
+                                "severity": sev,
+                                "t_start": t,
+                                "t_end": t,
+                                "t_peak": t,
+                                "bbox": list(b),
+                                "_intrusion": intr,
+                                "_peak_area": (b[2] - b[0]) * (b[3] - b[1]),
+                                "_kind": kind,
+                                "_n": 1,
+                            })
+                        else:
+                            matched["t_end"] = t
+                            matched["_n"] += 1
+                            if sev == "fail":
+                                matched["severity"] = "fail"
+                            area = (b[2] - b[0]) * (b[3] - b[1])
+                            if intr > matched["_intrusion"] or (intr == matched["_intrusion"] and area > matched["_peak_area"]):
+                                matched["_intrusion"] = intr
+                                matched["_peak_area"] = area
+                                matched["t_peak"] = t
+                                matched["bbox"] = list(b)
 
         issues = []
         if aspect_bad:
@@ -559,6 +658,7 @@ def audit_video(
                 "bbox": None,
                 "message": f"Video is {w}x{h} (aspect {ratio:.3f}), not 9:16 (0.563). Platforms will crop or pillarbox heavily.",
                 "fix": "Reframe or render to 1080x1920 (9:16 vertical).",
+                "kind": "measured",
                 "_intrusion": 999,
             })
         elif low_res:
@@ -572,11 +672,23 @@ def audit_video(
                 "bbox": None,
                 "message": f"Resolution is {w}x{h}, below standard 1080x1920 short-form export quality.",
                 "fix": "Render source at 1080x1920 when available for sharper text and captions.",
+                "kind": "measured",
                 "_intrusion": 10,
             })
 
         for cl in clusters:
+            if cl["_kind"] == "face" and (cl["_n"] < 2 or cl["zone"] == "side_bleed"):
+                continue   # one sampled frame only is most likely the detector's mistake; faces are checked against the apps' UI, not the edge margin
             msg, fix = _issue_copy(cl["zone"], cl["bbox"], cl["_intrusion"], label, S, Z)
+            if cl["_kind"] == "face":
+                kind, crisp = "face", None
+                msg = "Face (found by OpenCV, which can be wrong) " + msg[len("Text/graphic "):]
+                fix = "Look at the frame: if it is a face the viewer must see, move it out of the band; else drop this hit."
+            else:
+                kind, crisp = _classify_hit(cl, S, video_path, duration, frame_cache)
+                if kind == "camera":
+                    msg = "Likely camera picture (soft edges, no crisp text or graphic edge) " + msg[len("Text/graphic "):]
+                    fix = "Look at the frame: if it is the camera picture (a hand, a prop, the room), drop it; if it is text or a graphic: " + fix[0].lower() + fix[1:]
             t_start = round(cl["t_start"], 2)
             t_end = round(cl["t_end"], 2)
             t_peak = round(cl["t_peak"], 2)
@@ -594,30 +706,40 @@ def audit_video(
                 "bbox": cl["bbox"],
                 "message": msg,
                 "fix": fix,
+                "kind": kind,
+                **({"crisp": round(crisp, 3)} if crisp is not None else {}),
                 "_intrusion": cl["_intrusion"],
             })
 
-        issues.sort(key=lambda it: (0 if it["severity"] == "fail" else 1, it["t_start"], -it.get("_intrusion", 0)))
+        order = {"measured": 0, "graphic": 1, "face": 2, "camera": 3}
+        issues.sort(key=lambda it: (order.get(it.get("kind"), 1), 0 if it["severity"] == "fail" else 1, it["t_start"], -it.get("_intrusion", 0)))
         for idx, it in enumerate(issues, 1):
             it["id"] = idx
 
         rec = _pick_recommended_times(duration, issues, activity_by_t)
         # Strip internal helper keys
         clean_issues = [{k: v for k, v in it.items() if not k.startswith("_")} for it in issues]
-        if any(it["severity"] == "fail" for it in clean_issues):
-            status = "FAIL"
-        elif any(it["severity"] == "warn" for it in clean_issues):
-            status = "WARN"
-        else:
-            status = "PASS"
-
+        kinds = {k: sum(1 for it in clean_issues if it.get("kind") == k) for k in ("graphic", "camera", "face", "measured")}
         platforms_out[app] = {
-            "status": status,
+            # A raw scan never says PASS or FAIL: only a verified issues.json does (SKILL.md).
+            "status": "NEEDS REVIEW" if clean_issues else "NO RAW HITS",
+            "raw_hits": len(clean_issues),
+            "kinds": kinds,
             "issues": clean_issues,
             "recommended_times": rec,
         }
 
     return {
+        "verified": False,
+        "reviewer": "automated",
+        "faces": {
+            "checked": bool(det),
+            "detector": "opencv-haar-frontalface" if det else None,
+            "frames_with_faces": sum(1 for _, b in face_boxes if b),
+            "frames_scanned": len(sampled),
+            "note": ("Faces found by OpenCV's frontal-face detector: it misses drawn, turned, small or covered faces and can "
+                     "mistake other shapes for one; inspect the stills" if det else f"Faces not checked: {face_note}; inspect the stills"),
+        },
         "video": {
             "path": os.path.abspath(video_path),
             "name": os.path.splitext(os.path.basename(video_path))[0],
@@ -645,6 +767,7 @@ def main():
     ap.add_argument("--profiles", default=os.path.join(HERE, "profiles.json"), help="Path to profiles.json")
     ap.add_argument("--layout", choices=["auto", "talking-head", "graphics"], default="auto")
     ap.add_argument("--save-stills", action="store_true", help="Save unobstructed inspect-frames.png contact sheet")
+    ap.add_argument("--no-faces", action="store_true", help="Skip the optional OpenCV face pass")
     a = ap.parse_args()
 
     apps = [x.strip().lower() for x in a.apps.split(",") if x.strip()]
@@ -658,6 +781,7 @@ def main():
         profiles_path=a.profiles,
         layout=a.layout,
         save_stills_path=stills_path,
+        faces=not a.no_faces,
     )
 
     out_json = os.path.join(a.out, "audit.json")
@@ -668,12 +792,24 @@ def main():
     audio_str = f"{v['lufs']} LUFS / {v['peak_dbfs']} dBFS" if v["lufs"] is not None else "no audio"
     print(f"Audited: {v['name']} ({v['width']}x{v['height']}, {v['fps']} fps, {v['frames']} fr, {v['duration']:.2f}s, {audio_str})")
     print(f"Layout mode: {v['layout_detected']} | Frames scanned: {v['frames_scanned']}")
+    print("Raw scan, not verified: hits are for you to check on the frames, not PASS or FAIL.")
     for app, data in result["platforms"].items():
-        n_fail = sum(1 for x in data["issues"] if x["severity"] == "fail")
-        n_warn = sum(1 for x in data["issues"] if x["severity"] == "warn")
-        print(f"  {app:10s}  {data['status']:4s}  ({n_fail} fail, {n_warn} warn)  hero={data['recommended_times']['hero']}s")
-        for it in data["issues"][:4]:
-            print(f"    #{it['id']} [{it['severity'].upper()}] {it['t_start']:.1f}-{it['t_end']:.1f}s {it['zone']}: {it['message']}")
+        k = data["kinds"]
+        if data["issues"]:
+            parts = [f"{k['graphic']} text/graphic", f"{k['camera']} likely camera picture"]
+            parts += [f"{k['face']} face"] if k["face"] else []
+            parts += [f"{k['measured']} size/aspect"] if k["measured"] else []
+            print(f"  {app:10s}  NEEDS REVIEW  {data['raw_hits']} raw hits: {', '.join(parts)}  hero={data['recommended_times']['hero']}s")
+        else:
+            print(f"  {app:10s}  NO RAW HITS  (not verified)  hero={data['recommended_times']['hero']}s")
+        shown = [it for it in data["issues"] if it.get("kind") != "camera"][:6]
+        shown += [it for it in data["issues"] if it.get("kind") == "camera"][:max(0, 4 - len(shown))]
+        for it in shown:
+            print(f"    #{it['id']} [{it.get('kind', 'graphic')}] {it['t_start']:.1f}-{it['t_end']:.1f}s {it['zone']}: {it['message']}")
+        if len(data["issues"]) > len(shown):
+            print(f"    ... {len(data['issues']) - len(shown)} more in audit.json")
+    print(f"Faces: {result['faces']['note']}" + (f" ({result['faces']['frames_with_faces']} of {result['faces']['frames_scanned']} frames had one)" if result["faces"]["checked"] else ""))
+    print("Next: open inspect-frames.png and every hit's frame, then write a verified issues.json (SKILL.md) before saying PASS or FAIL.")
     print(f"Wrote: {out_json}")
     if stills_path:
         print(f"Wrote: {stills_path}")

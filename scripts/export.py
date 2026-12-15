@@ -12,7 +12,7 @@ Copy this file next to the project's page together with an app-export.json (see 
   python3 export.py <app> <variant> --stills DIR --at 0.5 3 12.4 [--safe]   exact stills at those seconds (names first: --at takes every number after it)
   python3 export.py --diff DIR_A DIR_B [--ignore LABEL ...]                 compare two --boxes dumps
   python3 export.py --post [app] [variant]       no render: copy configured post files (caption, DM) beside exported videos
-  python3 export.py --review                     no render: build <out>/review.png from existing instagram/tiktok/youtube exports
+  python3 export.py --review [--issues FILE]     no render: build <out>/review.png from existing instagram/tiktok/youtube exports
 
 Optional config settings:
   "post": {"caption": ..., "dm": ...}  optional caption and DM files placed beside exported videos (null omits one)
@@ -401,8 +401,10 @@ def _find_review_script():
     return None
 
 
-def try_generate_review(c, strict=False):
-    """Build <out>/review.png if primary MP4s exist for instagram, tiktok, and youtube."""
+def try_generate_review(c, strict=False, issues=None):
+    """Build <out>/review.png if primary MP4s exist for instagram, tiktok, and youtube.
+
+    Without issues (a verified issues.json) the sheet shows the raw scan, marked NEEDS REVIEW: never a PASS or FAIL."""
     req_apps = ("instagram", "tiktok", "youtube")
     all_vs = list(c["variants"])
     # Prefer "main", else first variant present across all 3 platforms
@@ -449,13 +451,17 @@ def try_generate_review(c, strict=False):
         "--youtube", paths["youtube"],
         "--out", out_png,
         "--title", c["name"],
-    ]
+    ] + (["--issues", os.path.abspath(issues)] if issues else [])
     try:
         subprocess.run(cmd, check=True)
     except Exception as exc:
         if strict:
             raise
         print(f"review.png generation skipped ({exc})", flush=True)
+        return
+    if not issues:
+        print("review.png shows the raw scan, NEEDS REVIEW (not verified): open every hit, write a verified issues.json, "
+              "then rebuild it with --review --issues FILE", flush=True)
 
 
 STRIP = ["-map_metadata", "-1", "-map_chapters", "-1", "-fflags", "+bitexact", "-flags:v", "+bitexact", "-flags:a", "+bitexact"]
@@ -512,6 +518,7 @@ async def main():
     ap.add_argument("--post", action="store_true", help="no render: copy configured post files beside exported videos")
     ap.add_argument("--review", action="store_true", help="no render: generate <out>/review.png from existing platform exports")
     ap.add_argument("--no-review", action="store_true", help="skip auto-generating <out>/review.png after export")
+    ap.add_argument("--issues", help="with --review: build review.png from this verified issues.json (without it the sheet is a raw scan, marked NEEDS REVIEW)")
     ap.add_argument("--job", nargs=2, help=argparse.SUPPRESS)
     a = ap.parse_args()
 
@@ -530,8 +537,9 @@ async def main():
     vs = [x for x in a.names if x in variants] or variants
     assert any(for_app(c, x, vs) for x in apps), f'none of {vs} is made for {apps}: see each variant\'s "apps"'
 
+    assert not a.issues or a.review, "--issues goes with --review"
     if a.review:
-        try_generate_review(c, strict=True)
+        try_generate_review(c, strict=True, issues=a.issues)
         return
 
     if a.post:

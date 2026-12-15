@@ -11,7 +11,9 @@ Export Mode (3 platform-specific rendered videos verified side by side):
           --out path/to/review.png [--issues issues.json] [--times 0.5,4.0,9.0]
           [--zones | --no-zones] [--title "My Video"] [--profiles FILE]
 
-When --issues is omitted, review_png.py runs audit.py's automated scanner in-process.
+When --issues is omitted, review_png.py runs audit.py's automated scanner in-process. A raw scan (no --issues, or
+audit.py's own audit.json, or a file with "verified": false or "reviewer": "automated") is drawn as NEEDS REVIEW with
+its raw hits: it never shows PASS, FAIL, CLEAN or EXPORT FAILED. Only an issues.json written after looking does.
 
 Accepted issues.json schema (also accepts audit.py's audit.json directly):
 {
@@ -92,6 +94,12 @@ TXT_DIM = (116, 130, 148)
 COLOR_PASS = (22, 163, 74)      # #16A34A
 COLOR_WARN = (217, 119, 6)      # #D97706
 COLOR_FAIL = (220, 38, 38)      # #DC2626
+COLOR_RAW = COLOR_WARN          # a raw hit: to be looked at, not a verdict
+COLOR_NEUTRAL = (71, 85, 105)   # #475569: a raw scan with nothing to show
+KIND_TAGS = {"graphic": "TEXT/GRAPHIC", "camera": "CAMERA?", "face": "FACE?", "measured": "MEASURED"}
+EMPTY_VERIFIED = "No text, captions, or graphics cross danger bands across all checked frames."
+EMPTY_RAW = ("The automated scan found no raw hits. Not verified: faces, hook and caption placement and overlaps "
+             "were not checked; look at the frames before calling it clean.")
 
 _FONT_CACHE = {}
 
@@ -251,7 +259,7 @@ def issue_active_at(issue, t, point_tol=0.35):
     return True
 
 
-def render_annotated_frame(raw_im, target_w, target_h, S, Z, issues_at_t, show_zones=True, mini=False):
+def render_annotated_frame(raw_im, target_w, target_h, S, Z, issues_at_t, show_zones=True, mini=False, raw=False):
     """Render one 9:16 preview frame with danger bands, UI silhouettes, guides, and violation boxes."""
     base_rgb, non_9x16 = fit_frame_9x16(raw_im, target_w, target_h)
     sx = target_w / 1080.0
@@ -361,6 +369,10 @@ def render_annotated_frame(raw_im, target_w, target_h, S, Z, issues_at_t, show_z
         sev = str(it.get("severity", "fail")).lower()
         stroke_col = (255, 230, 0, 255) if sev == "fail" else (250, 204, 21, 240)
         lw = 4 if not mini else 2
+        if raw:   # raw hits: amber, and the likely camera picture thin and grey so text and graphics stand out
+            camera = it.get("kind") == "camera"
+            stroke_col = (148, 163, 184, 200) if camera else (245, 158, 11, 245)
+            lw = (2 if not mini else 1) if camera else lw
         d.rectangle([bx0, by0, bx1, by1], outline=stroke_col, width=lw)
         scaled_boxes.append((it, sev, bx0, by0, bx1, by1))
 
@@ -370,6 +382,8 @@ def render_annotated_frame(raw_im, target_w, target_h, S, Z, issues_at_t, show_z
     placed_badges = []
     for it, sev, bx0, by0, bx1, by1 in scaled_boxes:
         pill_bg = (220, 38, 38, 245) if sev == "fail" else (217, 119, 6, 245)
+        if raw:
+            pill_bg = (71, 85, 105, 235) if it.get("kind") == "camera" else (217, 119, 6, 245)
         tag = f"#{it.get('id', '?')}"
         pw, ph = measure_pill(tag, badge_font, pad_x=b_pad_x, pad_y=b_pad_y)
         px = min(max(3, bx0), max(3, target_w - pw - 3))
@@ -420,6 +434,7 @@ def _normalize_platform_data(app, raw_plat, duration, global_hero=None, global_s
             "bbox": it.get("bbox"),
             "message": str(it.get("message", "")),
             "fix": str(it.get("fix", "")),
+            "kind": it.get("kind"),
         })
 
     derived_status = "FAIL" if any(x["severity"] == "fail" for x in issues) else ("WARN" if any(x["severity"] == "warn" for x in issues) else "PASS")
@@ -479,7 +494,7 @@ def _normalize_platform_data(app, raw_plat, duration, global_hero=None, global_s
     }
 
 
-def _measure_findings_height(pdata, inner_w):
+def _measure_findings_height(pdata, inner_w, verified=True):
     """Pre-compute exact pixel height of the findings & notes panel for a column."""
     f_sec = load_font(13, bold=True)
     f_hdr = load_font(14, bold=True)
@@ -491,7 +506,8 @@ def _measure_findings_height(pdata, inner_w):
     notes = pdata["notes"]
 
     if not issues:
-        msg_lines = wrap_text("No text, captions, or graphics cross danger bands across all checked frames.", f_msg, inner_w - 72)
+        msg_lines = wrap_text(EMPTY_VERIFIED if verified else EMPTY_RAW, f_msg, inner_w - (72 if verified else 14))
+        y += 0 if verified else 4
         y += max(26, len(msg_lines) * 19) + 12
         for n in notes[:6]:
             n_lines = wrap_text(n, f_fix, inner_w - 22)
@@ -516,6 +532,14 @@ def _measure_findings_height(pdata, inner_w):
             n_lines = wrap_text(n, f_fix, inner_w - 22)
             y += len(n_lines) * 18 + 6
     return y + 18
+
+
+def issues_verified(issues_data):
+    """True only for an issues.json a reviewer wrote after looking; a raw scan (none, audit.py's audit.json, "verified":
+    false, or "reviewer": "automated") is never shown as PASS or FAIL."""
+    if issues_data is None or issues_data.get("verified") is False or issues_data.get("reviewer") == "automated":
+        return False
+    return not ("video" in issues_data and "reviewer" not in issues_data)
 
 
 def build_review_png(
@@ -548,9 +572,9 @@ def build_review_png(
     meta_by_app = {app: metas[video_map[app]] for app in PLATFORMS}
 
     # Run automated scan when --issues is omitted
-    reviewer_label = "Agent + Automated Review"
+    verified = issues_verified(issues_data)
+    reviewer_label = "Agent + Automated Review" if verified else "Automated Scan · not verified"
     if issues_data is None:
-        reviewer_label = "Automated Scan"
         if mode == "audit":
             scan = audit_video(video_map["instagram"], apps=PLATFORMS, every=every, profiles_path=profiles_path, layout=layout)
             issues_data = {"platforms": scan["platforms"]}
@@ -560,12 +584,6 @@ def build_review_png(
                 scan = audit_video(video_map[app], apps=(app,), every=every, profiles_path=profiles_path, layout=layout)
                 plats[app] = scan["platforms"][app]
             issues_data = {"platforms": plats}
-    else:
-        if issues_data.get("reviewer") == "automated":
-            reviewer_label = "Automated Scan"
-        elif "video" in issues_data and "reviewer" not in issues_data:
-            # Direct audit.json passed in
-            reviewer_label = "Automated Scan"
 
     # In export mode, check cross-platform frame count & resolution parity
     parity_warnings = {}
@@ -634,7 +652,7 @@ def build_review_png(
     inner_pad = 24
     inner_w = col_w - inner_pad * 2
 
-    max_findings_h = max(_measure_findings_height(plat_data[app], inner_w) for app in PLATFORMS)
+    max_findings_h = max(_measure_findings_height(plat_data[app], inner_w, verified) for app in PLATFORMS)
     card_h = col_header_h + hero_h + strip_gap_top + mini_h + findings_gap_top + max_findings_h
     footer_h = 58
     canvas_h = header_h + top_pad + card_h + 26 + footer_h
@@ -659,7 +677,16 @@ def build_review_png(
     subtitle = f"{display_title}   ·   {first_meta['width']}x{first_meta['height']}  ·  {fps_str} fps  ·  {first_meta['duration']:.1f} s"
     draw.text((margin_x, 59), subtitle, font=f_sub, fill=TXT_MUTED)
 
-    if mode == "export":
+    if not verified:
+        n_raw = sum(len(plat_data[a]["issues"]) for a in PLATFORMS)
+        what = "EXPORT" if mode == "export" else "AUDIT"
+        draw_pill(
+            draw, canvas_w - margin_x, 24,
+            f"{what} NEEDS REVIEW · RAW SCAN, NOT VERIFIED" if n_raw else f"{what} · NO RAW HITS · NOT VERIFIED",
+            f_pill, bg=(146, 64, 14) if n_raw else (30, 41, 59), fg=(254, 243, 199) if n_raw else TXT_LIGHT,
+            outline=(245, 158, 11) if n_raw else (100, 116, 139), pad_x=16, pad_y=7, radius=10, align_right=True,
+        )
+    elif mode == "export":
         all_statuses = [plat_data[a]["status"] for a in PLATFORMS]
         if "FAIL" in all_statuses:
             draw_pill(
@@ -694,7 +721,7 @@ def build_review_png(
         ("box", (239, 68, 68), "Danger & UI L-Zone"),
         ("box", (234, 179, 8), "Hook Zone"),
         ("dash", (250, 204, 21), "Eyeline Guide"),
-        ("outline", (255, 230, 0), "Flagged Violation"),
+        ("outline", (255, 230, 0) if verified else (245, 158, 11), "Flagged Violation" if verified else "Raw Hit (grey: likely camera picture)"),
     ]
     for kind, col, txt in legend_items:
         if kind == "box":
@@ -740,7 +767,9 @@ def build_review_png(
 
         n_fail = sum(1 for it in issues if it["severity"] == "fail")
         n_warn = sum(1 for it in issues if it["severity"] == "warn")
-        if status == "PASS":
+        if not verified:
+            pill_txt, pill_col = (f"REVIEW · {len(issues)} RAW", COLOR_RAW) if issues else ("NO RAW HITS", COLOR_NEUTRAL)
+        elif status == "PASS":
             pill_txt, pill_col = "PASS", COLOR_PASS
         elif status == "WARN":
             pill_txt, pill_col = f"WARN · {n_warn}", COLOR_WARN
@@ -768,7 +797,7 @@ def build_review_png(
         hero_t = pdata["hero_time"]
         hero_issues = [it for it in issues if issue_active_at(it, hero_t)]
         hero_img = render_annotated_frame(
-            get_frame(app, hero_t), hero_w, hero_h, S, Z, hero_issues, show_zones=show_zones, mini=False
+            get_frame(app, hero_t), hero_w, hero_h, S, Z, hero_issues, show_zones=show_zones, mini=False, raw=not verified
         )
         hero_x = cx + (col_w - hero_w) // 2
         hero_y = card_y + col_header_h
@@ -782,7 +811,11 @@ def build_review_png(
         bw = sum(1 for x in boxed_hero if x["severity"] == "warn")
         uf = sum(1 for x in unboxed_hero if x["severity"] == "fail")
         uw = sum(1 for x in unboxed_hero if x["severity"] == "warn")
-        if not hero_issues:
+        if not verified:
+            n_h = len(hero_issues)
+            lbl = (f"{n_h} RAW HIT" + ("S" if n_h > 1 else "")) if n_h else "NO RAW HITS"
+            draw_pill(draw, hero_x + hero_w - 10, hero_y + 10, lbl, f_badge, bg=COLOR_RAW if n_h else COLOR_NEUTRAL, fg=(255, 255, 255), pad_x=9, pad_y=4, radius=6, align_right=True)
+        elif not hero_issues:
             draw_pill(draw, hero_x + hero_w - 10, hero_y + 10, "CLEAN", f_badge, bg=COLOR_PASS, fg=(255, 255, 255), pad_x=9, pad_y=4, radius=6, align_right=True)
         else:
             parts = []
@@ -806,7 +839,7 @@ def build_review_png(
             mx = strip_x0 + si * (mini_w + mini_gap)
             m_issues = [it for it in issues if issue_active_at(it, st)]
             m_img = render_annotated_frame(
-                get_frame(app, st), mini_w, mini_h, S, Z, m_issues, show_zones=False, mini=True
+                get_frame(app, st), mini_w, mini_h, S, Z, m_issues, show_zones=False, mini=True, raw=not verified
             )
             draw.rectangle([mx - 1, strip_y - 1, mx + mini_w + 1, strip_y + mini_h + 1], outline=BORDER_CARD, width=1)
             img.paste(m_img, (mx, strip_y))
@@ -815,6 +848,8 @@ def build_review_png(
             draw_pill(draw, mx + 6, strip_y + mini_h - t_ph - 6, t_lbl, f_mini_t, bg=(13, 17, 23), fg=TXT_WHITE, outline=BORDER_CARD, pad_x=6, pad_y=2, radius=4)
             # Status dot top-right
             dot_c = COLOR_PASS if not m_issues else (COLOR_FAIL if any(x["severity"] == "fail" for x in m_issues) else COLOR_WARN)
+            if not verified:
+                dot_c = COLOR_RAW if m_issues else COLOR_NEUTRAL
             dx_c, dy_c, dr = mx + mini_w - 14, strip_y + 14, 7
             draw.ellipse([dx_c - dr, dy_c - dr, dx_c + dr, dy_c + dr], fill=dot_c, outline=(13, 17, 23), width=2)
 
@@ -823,11 +858,24 @@ def build_review_png(
         draw.line([(hx, fy), (cx + col_w - inner_pad, fy)], fill=BORDER_CARD, width=1)
         fy += 14
 
-        if not issues:
+        if not issues and not verified:
+            draw.text((hx, fy), "RAW SCAN · NOT VERIFIED", font=f_sec, fill=TXT_MUTED)
+            fy += 28
+            lines = wrap_text(EMPTY_RAW, f_imsg, inner_w - 14)
+            for li, line in enumerate(lines):
+                draw.text((hx + 4, fy + 2 + li * 19), line, font=f_imsg, fill=TXT_LIGHT)
+            fy += max(26, len(lines) * 19) + 16
+            for note in pdata["notes"][:6]:
+                draw.ellipse([hx + 4, fy + 6, hx + 9, fy + 11], fill=(100, 116, 139))
+                nlines = wrap_text(note, f_ifix, inner_w - 20)
+                for li, line in enumerate(nlines):
+                    draw.text((hx + 18, fy + li * 18), line, font=f_ifix, fill=TXT_MUTED)
+                fy += len(nlines) * 18 + 8
+        elif not issues:
             draw.text((hx, fy), "VERIFICATION CHECKS", font=f_sec, fill=(134, 239, 172))
             fy += 28
             pw, _ = draw_pill(draw, hx, fy, "PASS", f_badge, bg=COLOR_PASS, fg=(255, 255, 255), pad_x=9, pad_y=3, radius=5)
-            lines = wrap_text("No text, captions, or graphics cross danger bands across all checked frames.", f_imsg, inner_w - pw - 12)
+            lines = wrap_text(EMPTY_VERIFIED, f_imsg, inner_w - pw - 12)
             for li, line in enumerate(lines):
                 draw.text((hx + pw + 10, fy + 2 + li * 19), line, font=f_imsg, fill=TXT_LIGHT)
             fy += max(26, len(lines) * 19) + 12
@@ -839,15 +887,22 @@ def build_review_png(
                     draw.text((hx + 18, fy + li * 18), line, font=f_ifix, fill=TXT_MUTED)
                 fy += len(nlines) * 18 + 8
         else:
-            hdr_col = (252, 165, 165) if status == "FAIL" else (253, 230, 138)
-            draw.text((hx, fy), f"ISSUES FOUND ({len(issues)})", font=f_sec, fill=hdr_col)
+            hdr_col = (252, 165, 165) if status == "FAIL" and verified else (253, 230, 138)
+            n_cam = sum(1 for it in issues if it.get("kind") == "camera")
+            hdr = f"ISSUES FOUND ({len(issues)})" if verified else f"RAW HITS ({len(issues)}) · {len(issues) - n_cam} TO CHECK FIRST · {n_cam} LIKELY CAMERA · NOT VERIFIED"
+            draw.text((hx, fy), hdr, font=f_sec, fill=hdr_col)
             fy += 28
             for it in issues[:8]:
                 sev = it["severity"]
                 sev_col = COLOR_FAIL if sev == "fail" else COLOR_WARN
                 sev_txt = (252, 165, 165) if sev == "fail" else (253, 230, 138)
+                tag = sev.upper()
+                if not verified:   # a raw hit says what it probably is, never FAIL or WARN
+                    camera = it.get("kind") == "camera"
+                    sev_col, sev_txt = (COLOR_NEUTRAL, TXT_LIGHT) if camera else (COLOR_RAW, (253, 230, 138))
+                    tag = KIND_TAGS.get(it.get("kind"), "RAW")
                 pw1, _ = draw_pill(draw, hx, fy, f"#{it['id']}", f_badge, bg=sev_col, fg=(255, 255, 255), pad_x=7, pad_y=2, radius=5)
-                pw2, _ = draw_pill(draw, hx + pw1 + 6, fy, sev.upper(), f_badge, bg=(55, 24, 29) if sev == "fail" else (66, 42, 14), fg=sev_txt, outline=sev_col, pad_x=7, pad_y=2, radius=5)
+                pw2, _ = draw_pill(draw, hx + pw1 + 6, fy, tag, f_badge, bg=(55, 24, 29) if sev == "fail" and verified else (30, 41, 59) if not verified else (66, 42, 14), fg=sev_txt, outline=sev_col, pad_x=7, pad_y=2, radius=5)
                 t_span = fmt_time(it["t_peak"]) if abs(it["t_end"] - it["t_start"]) < 0.2 else f"{fmt_time(it['t_start'])}-{fmt_time(it['t_end'])}"
                 z_lbl = ZONE_TITLES.get(it["zone"], it["zone"].replace("_", " ").title())
                 draw.text((hx + pw1 + pw2 + 16, fy + 2), f"{t_span}  ·  {z_lbl}", font=f_ihdr, fill=TXT_WHITE)
