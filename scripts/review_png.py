@@ -11,9 +11,10 @@ Export Mode (3 platform-specific rendered videos verified side by side):
           --out path/to/review.png [--issues issues.json] [--times 0.5,4.0,9.0]
           [--zones | --no-zones] [--title "My Video"] [--profiles FILE]
 
-When --issues is omitted, review_png.py runs audit.py's automated scanner in-process. A raw scan (no --issues, or
-audit.py's own audit.json, or a file with "verified": false or "reviewer": "automated") is drawn as NEEDS REVIEW with
-its raw hits: it never shows PASS, FAIL, CLEAN or EXPORT FAILED. Only an issues.json written after looking does.
+When --issues is omitted, review_png.py runs audit.py's automated scanner in-process. Only an issues.json written after
+looking, marked "reviewer": "agent" (or "verified": true) and with no platform status left at NEEDS REVIEW or NO RAW
+HITS, is drawn as PASS / WARN / FAIL. Anything else is drawn as NEEDS REVIEW with its raw hits: never PASS, FAIL, CLEAN
+or EXPORT FAILED.
 
 Accepted issues.json schema (also accepts audit.py's audit.json directly):
 {
@@ -532,12 +533,19 @@ def _measure_findings_height(pdata, inner_w, verified=True):
     return y + 18
 
 
+RAW_STATUSES = ("NEEDS REVIEW", "NO RAW HITS")
+
+
 def issues_verified(issues_data):
-    """True only for an issues.json a reviewer wrote after looking; a raw scan (none, audit.py's audit.json, "verified":
-    false, or "reviewer": "automated") is never shown as PASS or FAIL."""
-    if issues_data is None or issues_data.get("verified") is False or issues_data.get("reviewer") == "automated":
+    """True only for an issues.json a reviewer wrote after looking: "reviewer": "agent" or "verified": true, and no
+    platform still carrying a raw-scan status. Anything else (none, audit.py's audit.json, its platforms copied into a
+    new file) is drawn as raw hits, never as PASS or FAIL."""
+    if not isinstance(issues_data, dict):
         return False
-    return not ("video" in issues_data and "reviewer" not in issues_data)
+    plats = issues_data.get("platforms") or {}
+    if any(str((p or {}).get("status") or "").upper() in RAW_STATUSES for p in plats.values()):
+        return False
+    return issues_data.get("verified") is True or issues_data.get("reviewer") == "agent"
 
 
 def build_review_png(

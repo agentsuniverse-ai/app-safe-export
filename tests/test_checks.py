@@ -140,6 +140,10 @@ class RawIsNotAVerdict(unittest.TestCase):
         self.assertFalse(review_png.issues_verified({"reviewer": "automated", "platforms": {}}))
         self.assertFalse(review_png.issues_verified({"video": {}, "platforms": {}}))
         self.assertTrue(review_png.issues_verified({"reviewer": "agent", "platforms": {}}))
+        self.assertTrue(review_png.issues_verified({"verified": True, "platforms": {"tiktok": {"status": "PASS"}}}))
+        self.assertFalse(review_png.issues_verified({"platforms": {"tiktok": {"status": "FAIL", "issues": []}}}))   # no reviewer
+        raw = {"reviewer": "agent", "platforms": {"instagram": {"status": "NEEDS REVIEW", "issues": []}}}
+        self.assertFalse(review_png.issues_verified(raw))                                                 # copied raw platforms
 
 
 def _browser_ready():

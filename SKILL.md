@@ -163,7 +163,7 @@ Pick the pipeline that matches the source:
   }
 }
 ```
-Valid `zone` values: `top_danger`, `bottom_danger`, `right_ui_l_zone`, `side_bleed`, `caption_placement`, `hook_placement`, `eyeline`, `image_placement`, `aspect_ratio`, `parity`. `bbox` is `[x0, y0, x1, y1]` on `1080 × 1920` (or `null` for whole-frame issues like `aspect_ratio`). A file with `"reviewer": "agent"` is drawn as a verdict (PASS / WARN / FAIL); audit.py's `audit.json`, or any file with `"verified": false` or `"reviewer": "automated"`, is drawn as raw hits (NEEDS REVIEW).
+Valid `zone` values: `top_danger`, `bottom_danger`, `right_ui_l_zone`, `side_bleed`, `caption_placement`, `hook_placement`, `eyeline`, `image_placement`, `aspect_ratio`, `parity`. `bbox` is `[x0, y0, x1, y1]` on `1080 × 1920` (or `null` for whole-frame issues like `aspect_ratio`). Only a file with `"reviewer": "agent"` (or `"verified": true`), and no platform `status` left at `NEEDS REVIEW` or `NO RAW HITS`, is drawn as a verdict (PASS / WARN / FAIL); anything else, audit.py's `audit.json` or its platforms copied into a new file included, is drawn as raw hits (NEEDS REVIEW).
 
 ---
 
