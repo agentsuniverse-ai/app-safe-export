@@ -27,7 +27,7 @@ Choose the mode that matches what the user provided:
 | Input | Mode | Deliverable |
 |---|---|---|
 | Rendered video only (`.mp4`, `.mov`, `.webm`) | **Mode A — Audit** | `<name>-safe-review/review.png` (all 3 platforms side by side) + `review-report.md` |
-| Editable source (HTML5 canvas, Remotion/React/Python code, or clean footage + `.srt`/`.ass`) | **Mode B — Fix & Export** | `<name>-safe-export/{instagram,tiktok,youtube}/` + ONE final `review.png` + `review-report.md` |
+| Editable source (HTML5 canvas, Remotion/React/Python code, or clean footage + `.srt`/`.ass`) | **Mode B — Fix & Export** | `<name>-safe-export/{instagram,tiktok,youtube}/`, each with its video and a post caption `.txt`, + ONE final `review.png` + `review-report.md` |
 
 ---
 
@@ -102,12 +102,16 @@ Pick the pipeline that matches the source:
    ├── review.png           # Single final review PNG showing Instagram, TikTok, YouTube side by side
    ├── review-report.md     # Full audit, layout changes, and measured file specs
    ├── instagram/
-   │   └── <name>-instagram.mp4
+   │   ├── <name>-instagram.mp4
+   │   └── <name>-instagram-caption.txt   # post caption, ready to paste (see "Post captions")
    ├── tiktok/
-   │   └── <name>-tiktok.mp4
+   │   ├── <name>-tiktok.mp4
+   │   └── <name>-tiktok-caption.txt
    └── youtube/
-       └── <name>-youtube.mp4
+       ├── <name>-youtube.mp4
+       └── <name>-youtube-caption.txt     # first line: the Shorts title
    ```
+   Then make sure each app folder has its caption: see **Post captions** below. `export.py` lists each one after an export (`--captions` lists them again); `render_subtitled.py` and B2 pipelines get the same files.
 5. **Verify the ACTUAL rendered MP4 files (never trust page checks alone):**
    ```bash
    python3 <skill>/scripts/verify_exports.py <name>-safe-export --json
@@ -115,7 +119,7 @@ Pick the pipeline that matches the source:
    python3 <skill>/scripts/audit.py <name>-safe-export/tiktok/<name>-tiktok.mp4 --apps tiktok --out <tmp>
    python3 <skill>/scripts/audit.py <name>-safe-export/youtube/<name>-youtube.mp4 --apps youtube --out <tmp>
    ```
-   Confirm identical frame counts (`round(DUR * fps)`) across all 3 platforms and measured loudness/true peak. Open every hit (`graphic`, `face` and `soft` alike; open a `soft` hit at each time in its span); write the real ones into `<tmp>/verified-issues.json`. If any real issue remains, fix and re-render before finishing.
+   Confirm identical frame counts (`round(DUR * fps)`) across all 3 platforms and measured loudness/true peak, and that `verify_exports.py` shows a caption for every file (no `caption MISSING`, and each `caption CHECK` handled). Open every hit (`graphic`, `face` and `soft` alike; open a `soft` hit at each time in its span); write the real ones into `<tmp>/verified-issues.json`. If any real issue remains, fix and re-render before finishing.
 6. **Generate ONE final `review.png` and inspect it visually:**
    ```bash
    python3 <skill>/scripts/review_png.py --mode export \
@@ -126,7 +130,21 @@ Pick the pipeline that matches the source:
      --out <name>-safe-export/review.png \
      --title "<name>"
    ```
-   Open `<name>-safe-export/review.png` with your vision tool to confirm every platform column is clean and accurate, write `review-report.md`, remove scratch files, and report measured specs + the uncertainty disclaimer. The sheet `export.py` builds by itself after an export is the raw scan (`NEEDS REVIEW`); rebuild it from the verified list (the command above, or `export.py --review --issues <tmp>/verified-issues.json`).
+   Open `<name>-safe-export/review.png` with your vision tool to confirm every platform column is clean and accurate, write `review-report.md` (with a **Captions** section listing each caption file and whether it was supplied or is a **DRAFT** to edit before posting), remove scratch files, and report measured specs + the uncertainty disclaimer. The sheet `export.py` builds by itself after an export is the raw scan (`NEEDS REVIEW`); rebuild it from the verified list (the command above, or `export.py --review --issues <tmp>/verified-issues.json`).
+
+### Post captions (every Mode B export, B1, B2 and B3)
+
+Every export ends with one caption file per app folder, the exact text to paste when posting: `<stem>-caption.txt` beside the video, so `<name>-instagram-caption.txt` in `instagram/` (with variant subfolders, one shared `<name>-<app>-caption.txt` in the app folder, or one per variant).
+- **Supplied:** if the project gives a caption (B1: `post.caption` in `app-export.json`, a path or a map by app), `export.py` copies it there. Use it as is; never overwrite or rewrite a supplied caption. `caption: null` for an app means none on purpose: leave it out.
+- **Otherwise draft one per app** and write it to that path:
+  - **Source:** only the video's own spoken words (the script, voiceover text, `.srt`/`.ass`, or the page's caption data) and its on-screen text (hook, titles, labels). Claim nothing the video does not say. If there is no text source, ask the user for the key line instead of guessing.
+  - **Instagram:** the hook as the first line, short enough to show before "more" (about 125 characters), one or two short lines after it, then 3 to 5 relevant hashtags.
+  - **TikTok:** one or two short lines, then 3 to 5 relevant hashtags.
+  - **YouTube Shorts:** line 1 is the title (at most 100 characters), a blank line, then a one to three sentence description; a few hashtags at the end are optional.
+  - Plain UTF-8 text only: no labels, no quotes, no "draft" marker inside the file (it would be pasted). If the user has shared earlier captions, match their voice.
+- **Where a draft goes:** with no `post.caption` in `app-export.json` (and in B2/B3), write it straight to the app folder's caption path; re-exports leave it alone. When `post.caption` is a map by app, `export.py` needs an entry for every exported app: write the draft into the project (for example beside the supplied one) and add its path to the map, so it is copied like the others.
+- **Mark drafts** in `review-report.md` and in your reply as drafts for the user to edit before posting.
+- **Check** with `verify_exports.py`, which warns past the working limits in `scripts/profiles.json` (`captions`): about 2,200 characters and 5 hashtags on Instagram and TikTok, a 100-character title and 5,000-character description on YouTube, where more than 15 hashtags get all of them ignored. These are conservative working numbers set December 2026, not guarantees; the apps change them, so re-check before relying on them.
 
 ---
 

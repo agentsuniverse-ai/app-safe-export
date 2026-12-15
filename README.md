@@ -9,8 +9,10 @@ Instagram Reels, TikTok and YouTube Shorts each draw their own buttons and text 
 | You give it | It gives you |
 |---|---|
 | A finished video (`.mp4`, `.mov`, `.webm`) | **An audit.** `review.png` (all three apps side by side) and `review-report.md`, with every covered element, its timestamps, the apps it affects and the pixel fix. Text burned into a finished video can't be moved, so this mode only reports. |
-| Clean footage plus a `.srt` or `.ass` subtitle file | **Three exports.** Captions (and an optional hook line) burned in at each app's safe spot, written to `instagram/`, `tiktok/` and `youtube/`. |
-| An HTML canvas page, or Remotion / React / Python video code | **Three exports.** The layout adapts to each app's profile, is rendered per app and is checked on the actual MP4s. A canvas page can also be rendered as it is to one `.mp4`, to audit before changing anything. |
+| Clean footage plus a `.srt` or `.ass` subtitle file | **Three exports.** Captions (and an optional hook line) burned in at each app's safe spot, written to `instagram/`, `tiktok/` and `youtube/`, each with a post caption file. |
+| An HTML canvas page, or Remotion / React / Python video code | **Three exports.** The layout adapts to each app's profile, is rendered per app and is checked on the actual MP4s. Each app folder also gets its post caption. A canvas page can also be rendered as it is to one `.mp4`, to audit before changing anything. |
+
+Every export ends with one caption file per app (`<name>-<app>-caption.txt` beside the video), the text to paste when posting. If your project supplies a caption it is used as is; otherwise Claude drafts one per app from the video's own words and on-screen text (Instagram: the hook first; TikTok: short; YouTube Shorts: a title line, then a short description) and marks it as a draft for you to edit.
 
 The scripts flag; they don't judge. A scan on its own says **NEEDS REVIEW** with each raw hit labelled text/graphic, soft edges (the camera picture, or soft text), or face, and the page check lists what it could **not** check. PASS or FAIL comes only after every hit has been looked at.
 
@@ -65,7 +67,7 @@ python3 scripts/audit.py final.mp4 --out final-safe-review --every 0.5 --save-st
 python3 scripts/render_subtitled.py --video clean.mp4 --subtitles subs.srt \
   --hook-text "Optional hook line" --out-dir ./clip-safe-export --name clip
 
-# Measure finished exports (frame counts, loudness, true peak)
+# Measure finished exports (frame counts, loudness, true peak) and check each app's caption file
 python3 scripts/verify_exports.py ./clip-safe-export --json
 
 # A canvas page as it is now, as one video to audit (see page-contract.md for app-export.json)

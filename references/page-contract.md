@@ -55,7 +55,7 @@ Place `app-export.json` alongside `export.py`. Paths resolve relative to `root`,
 - `use_existing_server` *(optional)*: Set `true` to export from a server you already run on `port` (for example a dev server that compiles the page) instead of serving `root`. Fails if nothing listens there.
 - `hooks` *(optional)*: Custom JS strings (`ready`, `setup`, `settled`) when the defaults in `export.py` do not match the page.
 - **As-is render:** `export.py --config app-export.json --render-as-is OUT.mp4 [variant]` writes one video of the page with no `?app=` (what a browser shows) and the variant's audio, for `audit.py`, so the current layout can be audited before anything changes.
-- `post` *(optional)*: Sidecar caption (`caption`) and DM text (`dm`, plain `.txt` or `.json` with `dmText`) copied beside rendered videos as `<stem>-caption.txt` and `<stem>-bundle-dm.txt`. Each field accepts a path, an app map, or `null` to omit. Variant overrides go under `variants.<v>.post`.
+- `post` *(optional)*: Sidecar caption (`caption`) and DM text (`dm`, plain `.txt` or `.json` with `dmText`) copied beside rendered videos as `<stem>-caption.txt` and `<stem>-bundle-dm.txt`. Each field accepts a path, an app map, or `null` to omit. Variant overrides go under `variants.<v>.post`. Without a `caption`, the agent drafts `<out>/<app>/<name>-<app>-caption.txt` per app (SKILL.md, "Post captions"); `null` means none on purpose. After an export, and with `--captions`, `export.py` lists each app's caption file and which are missing.
 
 ## 3. Per-Platform Layout Rules
 

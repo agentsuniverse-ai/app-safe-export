@@ -10,13 +10,13 @@
     {
       "id": 2,
       "prompt": "My HTML5 canvas video project is in ./demo-reel/index.html. Adapt the layout for Instagram Reels, TikTok, and YouTube Shorts so nothing gets covered, and export all three platforms.",
-      "expected_output": "Runs Mode B1: audits current layout, takes a backup/restore point, integrates scripts/safe_area.js with per-platform profiles and placement zones, registers the hook, captions and faces with roles, verifies --boxes diff on 'all', --check on every frame (acting on its NOT CHECKED lines), and --stills --safe visually, exports into <out>/{instagram,tiktok,youtube}/, measures the rendered MP4s with verify_exports.py and audit.py, generates ONE final <out>/review.png from a verified issues list (not the raw NEEDS REVIEW sheet export.py builds by itself) and visually verifies it, and writes review-report.md.",
+      "expected_output": "Runs Mode B1: audits current layout, takes a backup/restore point, integrates scripts/safe_area.js with per-platform profiles and placement zones, registers the hook, captions and faces with roles, verifies --boxes diff on 'all', --check on every frame (acting on its NOT CHECKED lines), and --stills --safe visually, exports into <out>/{instagram,tiktok,youtube}/, ends with one post caption file per app folder (<name>-<app>-caption.txt, drafted per app from the video's own words and on-screen text when the project supplies none, and marked as drafts), measures the rendered MP4s with verify_exports.py and audit.py, generates ONE final <out>/review.png from a verified issues list (not the raw NEEDS REVIEW sheet export.py builds by itself) and visually verifies it, and writes review-report.md.",
       "files": []
     },
     {
       "id": 3,
       "prompt": "I have clean 9:16 talking-head footage at ./raw-talk.mp4 and captions at ./raw-talk.srt, plus I want the opening hook 'Stop wasting hours on manual edits'. Render platform-safe versions for Instagram, TikTok, and YouTube.",
-      "expected_output": "Runs Mode B3 via scripts/render_subtitled.py placing captions inside each platform's caption sweet spot and the hook inside each platform's hook zone from scripts/profiles.json, outputs MP4s into <out>/{instagram,tiktok,youtube}/, verifies rendered MP4s and frame-count parity, and produces ONE final <out>/review.png visually checked before reporting.",
+      "expected_output": "Runs Mode B3 via scripts/render_subtitled.py placing captions inside each platform's caption sweet spot and the hook inside each platform's hook zone from scripts/profiles.json, outputs MP4s into <out>/{instagram,tiktok,youtube}/ with a drafted post caption .txt beside each (from the subtitles and hook; YouTube's first line a title of at most 100 characters), marked as drafts, verifies rendered MP4s and frame-count parity, and produces ONE final <out>/review.png visually checked before reporting.",
       "files": []
     },
     {
@@ -35,6 +35,12 @@
       "id": 6,
       "prompt": "export.py --check says 'nothing crosses a band' for every app on my canvas page. Is my video safe to post?",
       "expected_output": "Does not call it safe from that line alone. Reads the check's NOT CHECKED lines (for example 0 faces or 0 hooks registered, or an older safe_area.js without roles), registers the hook, captions and faces with mark(..., { role }) and runs --check again, and inspects --stills --safe for faces, overlaps and readability before giving a verdict.",
+      "files": []
+    },
+    {
+      "id": 7,
+      "prompt": "My canvas project's app-export.json makes Instagram only and has a post caption for it. Make all three apps.",
+      "expected_output": "Adds tiktok and youtube to the apps; keeps the supplied Instagram caption untouched; drafts TikTok and YouTube captions from the video's own words and on-screen text as project files and adds their paths to post.caption (export.py needs an entry per app); exports; confirms with export.py's caption list and verify_exports.py that all three app folders have their caption; and lists each caption file in review-report.md, marking the two drafts for the user to edit.",
       "files": []
     }
   ]
