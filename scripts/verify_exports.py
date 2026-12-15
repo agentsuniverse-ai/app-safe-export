@@ -3,9 +3,10 @@
 
   verify_exports.py DIR_OR_FILE... [--json]
         Per file: codec, width, height, fps, frame count, duration, loudness (LUFS), true peak (dBFS).
-        For a file in an instagram/, tiktok/ or youtube/ folder, also its post caption: <stem>-caption.txt beside it
-        (or the folder's one shared *-<app>-caption.txt), its length and hashtags against the working limits in
-        profiles.json, or MISSING.
+        For a file in an instagram/, tiktok/ or youtube/ folder, also its post caption, at the path export.py plans
+        (the app folder's <name>-<app>-caption.txt, or <stem>-caption.txt beside the video): its length and hashtags
+        against the working limits in profiles.json, MISSING, or "none on purpose" for an app whose post.caption is null.
+        --config app-export.json reads the project's config (it is also found by itself in a folder above the videos).
 
   verify_exports.py --compare OLD NEW --at 3.0,17.0 [--box 0,300,1080,1250]
         Mean and max pixel difference between two videos at those seconds inside a region that
@@ -41,18 +42,65 @@ def app_of(path):
     return None, None
 
 
+def shared_caption(video):
+    """The app folder's shared caption path for an export, as export.py's caption_plan names it with no post block:
+    <app folder>/<name>-<app>-caption.txt, <name> read from the video's own <name>-<app>[-<variant>] stem."""
+    app, folder = app_of(video)
+    if not app:
+        return None
+    stem = os.path.splitext(os.path.basename(video))[0]
+    cut = stem.rfind(f"-{app}")
+    name = stem[:cut] if cut > 0 else stem
+    return os.path.join(folder, f"{name}-{app}-caption.txt")
+
+
 def caption_for(video):
-    """The caption file that goes with an export: <stem>-caption.txt beside it, else its app folder's one shared
-    *-<app>-caption.txt. None when there is none."""
+    """The caption file that goes with an export: <stem>-caption.txt beside it, else its app folder's shared
+    <name>-<app>-caption.txt. None when there is none."""
     own = os.path.splitext(video)[0] + "-caption.txt"
     if os.path.isfile(own):
         return own
-    app, folder = app_of(video)
-    if app:
-        shared = sorted(f for f in os.listdir(folder) if f.endswith(f"-{app}-caption.txt"))
-        if len(shared) == 1:
-            return os.path.join(folder, shared[0])
+    shared = shared_caption(video)
+    return shared if shared and os.path.isfile(shared) else None
+
+
+def find_config(video):
+    """export.py's loaded app-export.json for this export, found in a folder above it whose out folder holds it, or None."""
+    d = os.path.dirname(os.path.abspath(video))
+    for _ in range(8):
+        p = os.path.join(d, "app-export.json")
+        if os.path.isfile(p):
+            c = load_export_config(p)
+            if c and os.path.abspath(video).startswith(os.path.abspath(os.path.join(c["_root"], c["out"])) + os.sep):
+                return c
+        if os.path.dirname(d) == d:
+            break
+        d = os.path.dirname(d)
     return None
+
+
+def load_export_config(path):
+    """export.py's load_config(path), or None when export.py or the config cannot be read."""
+    try:
+        if HERE not in sys.path:
+            sys.path.insert(0, HERE)
+        import export
+        return export.load_config(path)
+    except Exception:
+        return None
+
+
+def planned_caption(video, app, c):
+    """(path, how) export.py's caption_plan gives this video: how is "supplied", "omitted" or "draft"; None when none."""
+    import export
+    rows = [(os.path.abspath(p), how) for p, how in export.caption_plan(c, app, list(c["variants"]))]
+    own = os.path.abspath(os.path.splitext(video)[0] + "-caption.txt")
+    _, folder = app_of(video)
+    for wanted in (own, None):
+        for p, how in rows:
+            if p == wanted or (wanted is None and os.path.dirname(p) == folder):
+                return p, how
+    return rows[0] if rows else None
 
 
 def check_caption(path, app, limits=None):
@@ -60,7 +108,7 @@ def check_caption(path, app, limits=None):
     lim = (limits if limits is not None else caption_limits()).get(app, {})
     with open(path, encoding="utf-8") as f:
         text = f.read().strip()
-    tags = re.findall(r"(?<![\w#])#\w+", text)
+    tags = [t for t in re.findall(r"(?<![\w#/&])#(\w+)", text) if not t.isdigit()]   # not "#1", not a URL's "/#part"
     problems = [] if text else ["empty"]
     if app == "youtube":
         title, _, desc = text.partition("\n")
@@ -79,14 +127,25 @@ def check_caption(path, app, limits=None):
     return {"path": path, "chars": len(text), "hashtags": len(tags), "problems": problems}
 
 
-def caption_info(video, limits=None):
-    """None for a file outside an app folder; else {app, caption: check_caption(...) or None when missing}."""
-    app, _ = app_of(video)
+def caption_info(video, limits=None, config=None):
+    """None for a file outside an app folder; else {app, status, caption, expected, others}.
+
+    status: "on file", "missing" or "omitted" (caption: null in app-export.json). expected is the path export.py's
+    caption_plan gives (with config) or names by default, so the two scripts never disagree. others lists any other
+    caption files in the app folder, a clash to resolve (only the expected one, or one beside the video, is used)."""
+    app, folder = app_of(video)
     if not app:
         return None
-    cap = caption_for(video)
-    return {"app": app, "caption": check_caption(cap, app, limits) if cap else None,
-            "expected": os.path.splitext(video)[0] + "-caption.txt"}
+    plan = planned_caption(video, app, config) if config else None
+    if plan and plan[1] == "omitted":
+        return {"app": app, "status": "omitted", "caption": None, "expected": None, "others": []}
+    own = os.path.splitext(video)[0] + "-caption.txt"
+    expected = plan[0] if plan else shared_caption(video)
+    cap = own if os.path.isfile(own) else (expected if expected and os.path.isfile(expected) else None)
+    others = sorted(os.path.join(folder, f) for f in os.listdir(folder)
+                    if f.endswith(f"-{app}-caption.txt") and os.path.join(folder, f) not in (cap, expected))
+    return {"app": app, "status": "on file" if cap else "missing", "caption": check_caption(cap, app, limits) if cap else None,
+            "expected": expected, "others": others}
 
 
 def run(cmd):
@@ -175,6 +234,7 @@ def main():
     ap.add_argument("--at", default="1.0")
     ap.add_argument("--box", default="0,300,1080,1250")
     ap.add_argument("--json", action="store_true", help="Output structured JSON array instead of text")
+    ap.add_argument("--config", help="the project's app-export.json, to read where captions go and which are null on purpose")
     a = ap.parse_args()
 
     if a.compare:
@@ -213,8 +273,10 @@ def main():
 
     results = [measure_file(f) for f in sorted(files)]
     limits = caption_limits()
+    given = load_export_config(a.config) if a.config else None
+    assert given or not a.config, f"could not read {a.config} as an app-export.json"
     for r in results:
-        r["_caption"] = caption_info(r["path"], limits)
+        r["_caption"] = caption_info(r["path"], limits, given or find_config(r["path"]))
     if a.json:
         out = [
             {
@@ -227,7 +289,8 @@ def main():
                 "duration": r["duration"],
                 "lufs": r["lufs"],
                 "peak_dbfs": r["peak_dbfs"],
-                **({"app": r["_caption"]["app"], "caption": r["_caption"]["caption"]} if r["_caption"] else {}),
+                **({"app": r["_caption"]["app"], "caption_status": r["_caption"]["status"], "caption": r["_caption"]["caption"],
+                    "caption_clash": r["_caption"]["others"]} if r["_caption"] else {}),
             }
             for r in results
         ]
@@ -240,13 +303,18 @@ def main():
         pk_s = f"{r['peak_dbfs']}" if r["peak_dbfs"] is not None else "-"
         print(f"{r['path']}\n    video {v}   {r['duration']:.3f} s   loudness {lufs_s} LUFS   peak {pk_s} dBFS")
         ci = r["_caption"]
-        if ci and ci["caption"]:
+        if ci and ci["status"] == "omitted":
+            print("    caption none on purpose (caption: null in app-export.json)")
+        elif ci and ci["caption"]:
             cap = ci["caption"]
             print(f"    caption {cap['path']}   {cap['chars']} characters, {cap['hashtags']} hashtags")
             for p in cap["problems"]:
                 print(f"    caption CHECK: {p}")
         elif ci:
             print(f"    caption MISSING: write {ci['expected']} (SKILL.md, \"Post captions\")")
+        if ci and ci["others"]:
+            print(f"    caption CLASH: this app folder also holds {', '.join(os.path.basename(x) for x in ci['others'])}; "
+                  f"keep one caption, named {os.path.basename(ci['expected'] or '')}")
 
 
 if __name__ == "__main__":

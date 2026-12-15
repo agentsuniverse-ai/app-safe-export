@@ -418,6 +418,13 @@ def caption_plan(c, app, vs):
     return rows
 
 
+def _has_text(path):
+    if not os.path.isfile(path):
+        return False
+    with open(path, encoding="utf-8") as f:
+        return bool(f.read().strip())
+
+
 def caption_report(c, apps, vs):
     """Print each app folder's caption file and whether it is there; returns the paths still missing."""
     missing = []
@@ -425,10 +432,12 @@ def caption_report(c, apps, vs):
     for app in [x for x in apps if x != "all"]:
         for path, how in caption_plan(c, app, vs):
             rel = os.path.relpath(path, c["_root"])
-            there = False
-            if os.path.isfile(path):
-                with open(path, encoding="utf-8") as f:
-                    there = bool(f.read().strip())
+            there = _has_text(path)
+            if how == "draft" and not there:   # or one <stem>-caption.txt beside every exported video, as verify_exports.py accepts
+                own = [os.path.join(*target(c, app, v)) + "-caption.txt" for v in for_app(c, app, vs)
+                       if os.path.isfile(os.path.join(*target(c, app, v)) + ".mp4")]
+                if own and all(_has_text(p) for p in own):
+                    there, rel = True, ", ".join(os.path.relpath(p, c["_root"]) for p in own)
             if how == "omitted":
                 print(f"  {app:9s}  none on purpose (caption: null in app-export.json)", flush=True)
             elif there:
