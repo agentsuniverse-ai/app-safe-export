@@ -134,12 +134,16 @@ def url(c, app, v, safe):
 
 async def open_page(pw, c, app, v, safe=False):
     b = await pw.chromium.launch(channel="chrome", headless=True, args=["--autoplay-policy=no-user-gesture-required"])
-    pg = await b.new_page(viewport={"width": 1200, "height": 900})
+    is_dom = c.get("capture") == "dom"
+    pg = await b.new_page(viewport={"width": 1080, "height": 1920}, device_scale_factor=1) if is_dom else await b.new_page(viewport={"width": 1200, "height": 900})
     await pg.goto(url(c, app, v, safe))
     ready = c["hooks"].get("ready")
     await pg.wait_for_function(ready or READY, timeout=120000)
     if not ready:   # a page that sets __EXPORT_READY: also await its window.ready promise
         await pg.evaluate(READY_AWAIT)
+    if is_dom:
+        stage = c.get("stage", "#stage")
+        c["_dom_stage"] = stage if stage and await pg.locator(stage).count() > 0 else None
     got = await pg.evaluate("() => typeof APP === 'string' ? APP : null")
     if app is None:   # --render-as-is: whatever the page does with no ?app=
         print(f"as is: the page's APP is {got!r}" if got else "as is: the page sets no APP (no safe_area.js)", flush=True)
@@ -169,6 +173,9 @@ async def draw(pg, c, t):
 
 
 async def png(pg, c):
+    if c.get("capture") == "dom":
+        stage = c.get("_dom_stage", c.get("stage", "#stage"))
+        return await (pg.locator(stage).screenshot(type="png") if stage else pg.screenshot(type="png"))
     return base64.b64decode((await pg.evaluate("s => document.querySelector(s).toDataURL('image/png')", c["canvas"])).split(",")[1])
 
 
