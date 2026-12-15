@@ -530,14 +530,17 @@ def classify_region(im, region):
 
 
 def _face_detector():
-    """OpenCV's bundled frontal-face detector, or (None, why) when OpenCV is not installed. Never a required dependency."""
+    """OpenCV's bundled frontal-face detector, or (None, why) when OpenCV is missing or incomplete. Never required."""
     try:
         import cv2
     except Exception:
         return None, "OpenCV is not installed (optional: pip install opencv-python-headless)"
-    casc = cv2.CascadeClassifier(os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml"))
-    if casc.empty():
-        return None, "OpenCV's face model did not load"
+    try:
+        casc = cv2.CascadeClassifier(os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml"))
+        if casc.empty():
+            return None, "OpenCV's face model did not load"
+    except Exception as exc:   # an OpenCV build without the bundled models (cv2.data), for example
+        return None, f"OpenCV's face detector could not start ({type(exc).__name__})"
     return (cv2, casc), None
 
 
