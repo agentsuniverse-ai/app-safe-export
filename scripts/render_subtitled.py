@@ -406,6 +406,8 @@ def main():
         print(f"Wrote: {review_path}", flush=True)
 
     print("Done.")
+    print(f"Next: one post caption per app, {a.out_dir}/<app>/{name}-<app>-caption.txt, drafted from the subtitles and hook "
+          "(SKILL.md, \"Post captions\"); verify_exports.py lists any that are missing.")
 
 
 if __name__ == "__main__":

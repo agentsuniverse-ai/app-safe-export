@@ -12,11 +12,14 @@ Copy this file next to the project's page together with an app-export.json (see 
   python3 export.py <app> <variant> --stills DIR --at 0.5 3 12.4 [--safe]   exact stills at those seconds (names first: --at takes every number after it)
   python3 export.py --diff DIR_A DIR_B [--ignore LABEL ...]                 compare two --boxes dumps
   python3 export.py --post [app] [variant]       no render: copy configured post files (caption, DM) beside exported videos
+  python3 export.py --captions [app] [variant]   no render: list each app folder's post caption: supplied, on file, or MISSING
   python3 export.py --review [--issues FILE]     no render: build <out>/review.png from existing instagram/tiktok/youtube exports
   python3 export.py --render-as-is OUT.mp4 [variant]   one video of the page as it is (no ?app=, no per-app layout), for audit.py
 
 Optional config settings:
   "post": {"caption": ..., "dm": ...}  optional caption and DM files placed beside exported videos (null omits one)
+                                       Every export should end with one caption per app folder: with no "caption" here,
+                                       the agent drafts <out>/<app>/<name>-<app>-caption.txt (SKILL.md, "Post captions")
   "apps": ["instagram"]                on a variant: limit which apps it is made, checked, and posted for ("all" takes all)
   "flat": true                         put videos and variant post files directly in <out>/<app>/ (variant "main" drops suffix)
   "strip_metadata": true               drop container metadata, chapters, and version tags in the same ffmpeg pass
@@ -401,6 +404,43 @@ def write_post(c, apps, vs):
             print(f"{app}: {kind} -> {dst}", flush=True)
 
 
+def caption_plan(c, app, vs):
+    """[(path, how)] for the caption files this app's folder should end with. how: "supplied" (copied from the path in
+    app-export.json), "omitted" (null there: none on purpose) or "draft" (nothing configured: the agent writes it)."""
+    vs = for_app(c, app, vs)
+    rows = []
+    if has_post_config(c):
+        rows = [(os.path.join(f, f"{s}-caption.txt"), "omitted" if src is None else "supplied")
+                for kind, src, f, s in post_plan(c, app, vs) if kind == "caption"]
+    own = [v for v in vs if "caption" in (c["variants"][v].get("post") or {})]
+    if not isinstance(c.get("post"), dict) and len(own) < len(vs):
+        rows.append((os.path.join(c["_root"], c["out"], app, f"{c['name']}-{app}-caption.txt"), "draft"))
+    return rows
+
+
+def caption_report(c, apps, vs):
+    """Print each app folder's caption file and whether it is there; returns the paths still missing."""
+    missing = []
+    print("captions (one per app folder, pasted when posting):", flush=True)
+    for app in [x for x in apps if x != "all"]:
+        for path, how in caption_plan(c, app, vs):
+            rel = os.path.relpath(path, c["_root"])
+            there = False
+            if os.path.isfile(path):
+                with open(path, encoding="utf-8") as f:
+                    there = bool(f.read().strip())
+            if how == "omitted":
+                print(f"  {app:9s}  none on purpose (caption: null in app-export.json)", flush=True)
+            elif there:
+                note = "copied from the path in app-export.json" if how == "supplied" else "not in app-export.json: an agent draft unless the user wrote it"
+                print(f"  {app:9s}  on file   {rel}  ({note})", flush=True)
+            else:
+                missing.append(path)
+                todo = "run --post to copy it" if how == "supplied" else "draft it from the video's words and on-screen text (SKILL.md, \"Post captions\")"
+                print(f"  {app:9s}  MISSING   {rel}: {todo}", flush=True)
+    return missing
+
+
 def _find_review_script():
     candidates = [
         os.path.join(HERE, "review_png.py"),
@@ -532,6 +572,7 @@ async def main():
     ap.add_argument("--ignore", nargs="*", default=[])
     ap.add_argument("names", nargs="*")
     ap.add_argument("--post", action="store_true", help="no render: copy configured post files beside exported videos")
+    ap.add_argument("--captions", action="store_true", help="no render: list each app folder's caption file and which are missing")
     ap.add_argument("--review", action="store_true", help="no render: generate <out>/review.png from existing platform exports")
     ap.add_argument("--no-review", action="store_true", help="skip auto-generating <out>/review.png after export")
     ap.add_argument("--issues", help="with --review: build review.png from this verified issues.json (without it the sheet is a raw scan, marked NEEDS REVIEW)")
@@ -561,9 +602,14 @@ async def main():
         try_generate_review(c, strict=True, issues=a.issues)
         return
 
+    if a.captions:
+        caption_report(c, apps, vs)
+        return
+
     if a.post:
         if not has_post_config(c):
             print("no 'post' block in config; nothing to write", flush=True)
+            caption_report(c, apps, vs)
             return
         have = [x for x in apps if x != "all" and any(os.path.isfile(os.path.join(*target(c, x, v)) + ".mp4") for v in for_app(c, x, vs))]
         for x in apps:
@@ -571,6 +617,7 @@ async def main():
                 print(f"{x}: no exported video yet, skipped", flush=True)
         check_post(c, have, vs)
         write_post(c, have, vs)
+        caption_report(c, have, vs)
         return
 
     from playwright.async_api import async_playwright
@@ -613,6 +660,7 @@ async def main():
                         failed.append(f"{app} {v}")
             assert not failed, f"these exports failed: {failed}"
             write_post(c, apps, vs)
+            caption_report(c, apps, vs)
             if not a.no_review:
                 try_generate_review(c, strict=False)
             return
