@@ -101,6 +101,63 @@ class CaptionFiles(unittest.TestCase):
             self.assertIsNone(verify_exports.caption_info(touch(os.path.join(tmp, "final.mp4")), LIMITS))
 
 
+class ScriptsAgree(unittest.TestCase):
+    """export.py's caption_plan and verify_exports.py name the same caption file, and agree on null and on clashes."""
+
+    def setup_out(self, tmp, variants, post=None):
+        c = config(tmp, variants={v: {"query": ""} for v in variants}, **({"post": post} if post else {}))
+        cfg = dict(c, root=".")
+        cfg.pop("_root")
+        json.dump(cfg, open(os.path.join(tmp, "app-export.json"), "w"))
+        vids = {}
+        for app in ("instagram", "tiktok", "youtube"):
+            for v in variants:
+                folder, stem = export.target(c, app, v)
+                vids[(app, v)] = touch(os.path.join(folder, stem + ".mp4"))
+        return c, vids
+
+    def test_variant_folders_expect_the_planned_path(self):
+        for variants in (["a"], ["main", "b"]):
+            with tempfile.TemporaryDirectory() as tmp:
+                c, vids = self.setup_out(tmp, variants)
+                for (app, v), mp4 in vids.items():
+                    plan = export.caption_plan(c, app, variants)[0][0]
+                    self.assertEqual(verify_exports.caption_info(mp4, LIMITS)["expected"], plan)
+                    self.assertEqual(verify_exports.caption_info(mp4, LIMITS, c)["expected"], plan)
+
+    def test_a_caption_beside_each_video_satisfies_both(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            c, vids = self.setup_out(tmp, ["a"])
+            for mp4 in vids.values():
+                touch(os.path.splitext(mp4)[0] + "-caption.txt", "A line\n#tag")
+                self.assertEqual(verify_exports.caption_info(mp4, LIMITS)["status"], "on file")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(export.caption_report(c, ["instagram", "tiktok", "youtube"], ["a"]), [])
+
+    def test_null_caption_is_none_on_purpose(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            touch(os.path.join(tmp, "ig.txt"), "Supplied")
+            post = {"caption": {"instagram": "ig.txt", "tiktok": None, "youtube": "ig.txt"}, "dm": None}
+            c, vids = self.setup_out(tmp, ["a"], post)
+            found = verify_exports.find_config(vids[("tiktok", "a")])
+            self.assertIsNotNone(found)
+            self.assertEqual(verify_exports.caption_info(vids[("tiktok", "a")], LIMITS, found)["status"], "omitted")
+            self.assertEqual(verify_exports.caption_info(vids[("instagram", "a")], LIMITS, found)["status"], "missing")
+
+    def test_two_captions_in_one_app_folder_are_named(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mp4 = touch(os.path.join(tmp, "out", "tiktok", "clip-tiktok.mp4"))
+            touch(os.path.join(tmp, "out", "tiktok", "clip-tiktok-caption.txt"), "One")
+            stray = touch(os.path.join(tmp, "out", "tiktok", "old-tiktok-caption.txt"), "Two")
+            info = verify_exports.caption_info(mp4, LIMITS)
+            self.assertEqual((info["status"], info["others"]), ("on file", [stray]))
+
+    def test_numbers_and_url_fragments_are_not_hashtags(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cap = touch(os.path.join(tmp, "c.txt"), "Top tip #1 of 3, see example.com/#setup and page#2\n#one #two #three #four")
+            self.assertEqual(verify_exports.check_caption(cap, "instagram", LIMITS)["hashtags"], 4)
+
+
 @unittest.skipUnless(_browser_ready(), "needs playwright, Google Chrome and ffmpeg")
 class ExportEndsWithCaptions(unittest.TestCase):
     def export(self, tmp, post=None):
