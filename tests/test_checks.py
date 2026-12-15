@@ -81,7 +81,7 @@ class CheckReport(unittest.TestCase):
 
     def test_older_helper_is_named(self):
         text = self.report(None)
-        self.assertIn("has no roles (an older copy)", text)
+        self.assertIn("the page sets no window.SAFE_ITEMS (an older safe_area.js, or none)", text)
 
     def test_band_lines_unchanged(self):
         self.assertTrue(self.report({}).splitlines()[1] == "  nothing crosses a band")

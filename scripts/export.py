@@ -241,15 +241,17 @@ def check_report(app, v, res):
         lines.append("  nothing crosses a band")
     roles = res.get("roles")
     if roles is None:   # the page's safe_area.js is an older copy without window.SAFE_ITEMS
-        lines.append("  NOT CHECKED: hook and caption placement, faces: this page's safe_area.js has no roles (an older copy);")
+        lines.append("  NOT CHECKED: hook and caption placement, faces: the page sets no window.SAFE_ITEMS (an older safe_area.js, or none);")
         lines.append("    copy scripts/safe_area.js into the page and register them with mark(..., { role: \"hook\" | \"caption\" | \"face\" })")
     else:
         if res["problems"]:
             lines.append("  roles (hook, caption and face against this app's zones):")
             for k, o in sorted(res["problems"].items(), key=lambda kv: kv[1]["first"]):
-                more = sorted(o["labels"] - {o["label"]})
-                tail = f"; also {', '.join(more[:5])}" + (f" and {len(more) - 5} more" if len(more) > 5 else "") if more else ""
-                lines.append(f"  {o['first']:6.2f}-{o['last']:6.2f} s  {o['n']:4d} fr  {o['at']}{tail}")
+                own = o["spans"][o["label"]]   # each label's own first and last second, never one span for the group
+                more = sorted((l for l in o["spans"] if l != o["label"]), key=lambda l: o["spans"][l][0])
+                tail = "; also " + ", ".join(f"{l} {o['spans'][l][0]:.2f}-{o['spans'][l][1]:.2f} s" for l in more[:5]) if more else ""
+                tail += f" and {len(more) - 5} more" if len(more) > 5 else ""
+                lines.append(f"  {own[0]:6.2f}-{own[1]:6.2f} s  {own[2]:4d} fr  {o['at']}{tail}")
         counts = ", ".join(f"{roles.get(r, 0)} {r}" for r in ("hook", "caption", "face", "graphic"))
         lines.append(f"  registered: {res['labels']} labels; with a role: {counts}" + ("" if res["problems"] else "; no role problems"))
         for r, what in (("hook", "hook placement not checked"), ("caption", "caption placement not checked"),
@@ -282,8 +284,11 @@ async def check(pw, c, app, v):
                     roles.setdefault(it["role"], set()).add(it["label"])
             seen = set()
             for key, text, px, label in role_problems(items, safe, zones):
-                o = problems.setdefault(key, {"first": t, "last": t, "n": 0, "at": text, "px": px, "label": label, "labels": set()})
-                o["labels"].add(label)
+                o = problems.setdefault(key, {"first": t, "last": t, "n": 0, "at": text, "px": px, "label": label, "spans": {}})
+                span = o["spans"].setdefault(label, [t, t, 0])
+                if (key, label) not in seen:
+                    seen.add((key, label))
+                    span[1], span[2] = t, span[2] + 1
                 if key not in seen:   # frames, not boxes
                     seen.add(key)
                     o["last"], o["n"] = t, o["n"] + 1
@@ -533,6 +538,8 @@ async def main():
     ap.add_argument("--render-as-is", metavar="OUT.mp4", help="no per-app export: render the page as it is (no ?app=) to this one .mp4, for audit.py")
     ap.add_argument("--job", nargs=2, help=argparse.SUPPRESS)
     a = ap.parse_args()
+    assert not (a.render_as_is and (a.check or a.boxes or a.stills or a.post or a.review or a.diff)), \
+        "--render-as-is makes one video; run --check, --boxes, --stills, --post, --review and --diff on their own"
 
     if a.diff:
         diff(a.diff[0], a.diff[1], set(a.ignore))
@@ -574,7 +581,7 @@ async def main():
         if len(vs) > 1:
             print(f"--render-as-is: rendering variant {v!r} (name one of {vs} to pick another)", flush=True)
         out = os.path.abspath(a.render_as_is)
-        assert out.lower().endswith((".mp4", ".mov")), "--render-as-is takes an output path ending in .mp4"
+        assert out.lower().endswith(".mp4"), "--render-as-is writes an MP4: give an output path ending in .mp4"
         os.makedirs(os.path.dirname(out), exist_ok=True)
         srv = serve(c)
         try:

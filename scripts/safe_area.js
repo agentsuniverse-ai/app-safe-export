@@ -98,6 +98,8 @@ function mark(ctx, x0, y0, x1, y1, label, opts = false) {
   const m = ctx.getTransform();
   const [bx0, by0, bx1, by1] = _onFrame(m, x0, y0, x1, y1);
   let eyes = null;
+  if (o.eyes != null && !(Array.isArray(o.eyes) && (o.eyes.length === 2 || o.eyes.length === 4) && o.eyes.every(Number.isFinite)))
+    throw new Error(`mark(): eyes on "${label}" must be [y0, y1] or [x0, y0, x1, y1] numbers`);
   if (o.eyes) eyes = o.eyes.length === 2 ? _onFrame(m, x0, o.eyes[0], x1, o.eyes[1]) : _onFrame(m, ...o.eyes);
   BOXES.push({ x0: bx0, y0: by0, x1: bx1, y1: by1, label, edge: !!o.edge, role, eyes });
 }
