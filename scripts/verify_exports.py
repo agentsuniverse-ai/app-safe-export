@@ -3,6 +3,9 @@
 
   verify_exports.py DIR_OR_FILE... [--json]
         Per file: codec, width, height, fps, frame count, duration, loudness (LUFS), true peak (dBFS).
+        For a file in an instagram/, tiktok/ or youtube/ folder, also its post caption: <stem>-caption.txt beside it
+        (or the folder's one shared *-<app>-caption.txt), its length and hashtags against the working limits in
+        profiles.json, or MISSING.
 
   verify_exports.py --compare OLD NEW --at 3.0,17.0 [--box 0,300,1080,1250]
         Mean and max pixel difference between two videos at those seconds inside a region that
@@ -16,6 +19,74 @@ import re
 import subprocess
 import sys
 import tempfile
+
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+APPS = ("instagram", "tiktok", "youtube")
+
+
+def caption_limits(path=None):
+    try:
+        return json.load(open(path or os.path.join(HERE, "profiles.json"))).get("captions", {})
+    except (OSError, ValueError):
+        return {}
+
+
+def app_of(path):
+    """(app, app folder) for an export inside instagram/, tiktok/ or youtube/ (directly or one variant folder down)."""
+    d = os.path.dirname(os.path.abspath(path))
+    for folder in (d, os.path.dirname(d)):
+        if os.path.basename(folder) in APPS:
+            return os.path.basename(folder), folder
+    return None, None
+
+
+def caption_for(video):
+    """The caption file that goes with an export: <stem>-caption.txt beside it, else its app folder's one shared
+    *-<app>-caption.txt. None when there is none."""
+    own = os.path.splitext(video)[0] + "-caption.txt"
+    if os.path.isfile(own):
+        return own
+    app, folder = app_of(video)
+    if app:
+        shared = sorted(f for f in os.listdir(folder) if f.endswith(f"-{app}-caption.txt"))
+        if len(shared) == 1:
+            return os.path.join(folder, shared[0])
+    return None
+
+
+def check_caption(path, app, limits=None):
+    """{chars, hashtags, problems} for one caption file against the app's working limits (profiles.json "captions")."""
+    lim = (limits if limits is not None else caption_limits()).get(app, {})
+    with open(path, encoding="utf-8") as f:
+        text = f.read().strip()
+    tags = re.findall(r"(?<![\w#])#\w+", text)
+    problems = [] if text else ["empty"]
+    if app == "youtube":
+        title, _, desc = text.partition("\n")
+        if len(title.strip()) > lim.get("title_max_chars", 10 ** 9):
+            problems.append(f"title (first line) is {len(title.strip())} characters; working limit {lim['title_max_chars']}")
+        if len(desc.strip()) > lim.get("description_max_chars", 10 ** 9):
+            problems.append(f"description is {len(desc.strip())} characters; working limit {lim['description_max_chars']}")
+    else:
+        if len(text) > lim.get("max_chars", 10 ** 9):
+            problems.append(f"{len(text)} characters; working limit {lim['max_chars']}")
+        first = text.split("\n", 1)[0].strip()
+        if len(first) > lim.get("first_line_chars", 10 ** 9):
+            problems.append(f"first line is {len(first)} characters; about {lim['first_line_chars']} show before 'more'")
+    if len(tags) > lim.get("max_hashtags", 10 ** 9):
+        problems.append(f"{len(tags)} hashtags; working limit {lim['max_hashtags']}")
+    return {"path": path, "chars": len(text), "hashtags": len(tags), "problems": problems}
+
+
+def caption_info(video, limits=None):
+    """None for a file outside an app folder; else {app, caption: check_caption(...) or None when missing}."""
+    app, _ = app_of(video)
+    if not app:
+        return None
+    cap = caption_for(video)
+    return {"app": app, "caption": check_caption(cap, app, limits) if cap else None,
+            "expected": os.path.splitext(video)[0] + "-caption.txt"}
 
 
 def run(cmd):
@@ -141,6 +212,9 @@ def main():
             files.append(p)
 
     results = [measure_file(f) for f in sorted(files)]
+    limits = caption_limits()
+    for r in results:
+        r["_caption"] = caption_info(r["path"], limits)
     if a.json:
         out = [
             {
@@ -153,6 +227,7 @@ def main():
                 "duration": r["duration"],
                 "lufs": r["lufs"],
                 "peak_dbfs": r["peak_dbfs"],
+                **({"app": r["_caption"]["app"], "caption": r["_caption"]["caption"]} if r["_caption"] else {}),
             }
             for r in results
         ]
@@ -164,6 +239,14 @@ def main():
         lufs_s = f"{r['lufs']}" if r["lufs"] is not None else "no audio"
         pk_s = f"{r['peak_dbfs']}" if r["peak_dbfs"] is not None else "-"
         print(f"{r['path']}\n    video {v}   {r['duration']:.3f} s   loudness {lufs_s} LUFS   peak {pk_s} dBFS")
+        ci = r["_caption"]
+        if ci and ci["caption"]:
+            cap = ci["caption"]
+            print(f"    caption {cap['path']}   {cap['chars']} characters, {cap['hashtags']} hashtags")
+            for p in cap["problems"]:
+                print(f"    caption CHECK: {p}")
+        elif ci:
+            print(f"    caption MISSING: write {ci['expected']} (SKILL.md, \"Post captions\")")
 
 
 if __name__ == "__main__":
