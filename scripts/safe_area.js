@@ -8,7 +8,14 @@
 //
 // The page reads SAFE, ZONES, CAP_Y, dT, and dC instead of hardcoded pixel positions. Each readable
 // element calls mark(ctx, x0, y0, x1, y1, label) in the same transform/alpha state it is drawn in.
-// At the end of frame(t), call safeView(ctx). export.py reads window.SAFE_HITS and window.SAFE_BOXES.
+// Give it a role and export.py --check also checks where it sits, not only the bands:
+//   mark(ctx, x0, y0, x1, y1, "Opening title", { role: "hook" })      inside ZONES.hook ("title" works too)
+//   mark(ctx, x0, y0, x1, y1, "caption", { role: "caption" })         inside ZONES.captions
+//   mark(ctx, x0, y0, x1, y1, "host face", { role: "face", eyes: [y0, y1] })
+//        under no band, under no other registered box, and nothing over its eye area (eyes: [y0, y1] or [x0, y0, x1, y1])
+//   no role, or role "graphic": the band check only, as before roles existed
+// A plain true in that place still means { edge: true }.
+// At the end of frame(t), call safeView(ctx). export.py reads window.SAFE_HITS, window.SAFE_BOXES and window.SAFE_ITEMS.
 
 const PROFILES = {
   all:       { top: 290, bottom: 1440, col: 930 },   // keep in sync with scripts/profiles.json
@@ -73,27 +80,35 @@ const CAP_Y = SAFE.bottom - 60;
 const dT = SAFE.top - PROFILES.all.top, dC = CAP_Y - (PROFILES.all.bottom - 60);
 
 let BOXES = [];
-// edge = true allows a card's own blank outer padding up to colEdge while keeping its content inside col.
-function mark(ctx, x0, y0, x1, y1, label, edge = false) {
-  if (!SAFE_VIEW || ctx.globalAlpha < 0.3) return;
-  const m = ctx.getTransform();
+const SAFE_ROLES = { hook: "hook", title: "hook", caption: "caption", captions: "caption", face: "face", graphic: "graphic" };
+
+function _onFrame(m, x0, y0, x1, y1) {
   const P = [[x0, y0], [x1, y0], [x0, y1], [x1, y1]].map(([x, y]) => [m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f]);
-  BOXES.push({
-    x0: Math.min(...P.map(q => q[0])),
-    y0: Math.min(...P.map(q => q[1])),
-    x1: Math.max(...P.map(q => q[0])),
-    y1: Math.max(...P.map(q => q[1])),
-    label,
-    edge,
-  });
+  return [Math.min(...P.map(q => q[0])), Math.min(...P.map(q => q[1])), Math.max(...P.map(q => q[0])), Math.max(...P.map(q => q[1]))];
+}
+
+// opts: { role, eyes, edge } (see the top of this file), or a plain true/false for edge as before.
+// edge = true allows a card's own blank outer padding up to colEdge while keeping its content inside col.
+function mark(ctx, x0, y0, x1, y1, label, opts = false) {
+  if (!SAFE_VIEW || ctx.globalAlpha < 0.3) return;
+  const o = opts && typeof opts === "object" ? opts : { edge: !!opts };
+  const role = o.role == null ? null : SAFE_ROLES[String(o.role).toLowerCase()];
+  // A misspelled role must fail loudly rather than silently skipping its check.
+  if (o.role != null && !role) throw new Error(`mark(): unknown role "${o.role}" on "${label}"; use hook, caption, face or graphic`);
+  const m = ctx.getTransform();
+  const [bx0, by0, bx1, by1] = _onFrame(m, x0, y0, x1, y1);
+  let eyes = null;
+  if (o.eyes) eyes = o.eyes.length === 2 ? _onFrame(m, x0, o.eyes[0], x1, o.eyes[1]) : _onFrame(m, ...o.eyes);
+  BOXES.push({ x0: bx0, y0: by0, x1: bx1, y1: by1, label, edge: !!o.edge, role, eyes });
 }
 
 // For text drawn with textBaseline "middle": call inside the same save() that sets font and alpha.
-function markText(ctx, s, x, y, size, align = "center") {
+// opts as in mark(), for example { role: "caption" }.
+function markText(ctx, s, x, y, size, align = "center", opts = false) {
   if (!SAFE_VIEW) return;
   const w = ctx.measureText(s).width;
   const l = align === "center" ? x - w / 2 : align === "right" ? x - w : x;
-  mark(ctx, l, y - size * 0.38, l + w, y + size * 0.38, String(s));
+  mark(ctx, l, y - size * 0.38, l + w, y + size * 0.38, String(s), opts);
 }
 
 function _drawZoneBox(ctx, box, stroke, fill, tag, dash = [12, 8]) {
@@ -131,6 +146,11 @@ function safeView(ctx, W = 1080, H = 1920) {
     });
     window.SAFE_HITS = hits.map(b => `${b.label} [x ${Math.round(b.x0)}-${Math.round(b.x1)}, y ${Math.round(b.y0)}-${Math.round(b.y1)}]`);
     window.SAFE_BOXES = BOXES.map(b => [b.label, Math.round(b.x0), Math.round(b.y0), Math.round(b.x1), Math.round(b.y1)]);
+    // Every registered box with its role (null when none) and its eye area, for export.py --check's zone and face checks.
+    window.SAFE_ITEMS = BOXES.map(b => ({
+      label: String(b.label), role: b.role, edge: b.edge,
+      box: [b.x0, b.y0, b.x1, b.y1].map(Math.round), eyes: b.eyes ? b.eyes.map(Math.round) : null,
+    }));
     BOXES = [];
 
     // Red danger bands + right button column

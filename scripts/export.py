@@ -6,7 +6,8 @@ Copy this file next to the project's page together with an app-export.json (see 
   python3 export.py                              every app x every variant into <out>/<app>/<variant>/ (or <out>/<app>/ with "flat")
   python3 export.py tiktok                       one app, all its variants
   python3 export.py youtube b                    one video
-  python3 export.py --check [app] [variant]      no export: step every frame, list what crosses that app's bands
+  python3 export.py --check [app] [variant]      no export: step every frame, list what crosses that app's bands, where
+                                                 boxes marked with a role (hook, caption, face) sit wrong, and what it could not check
   python3 export.py --boxes DIR [app] [variant]  no export: dump every frame's registered boxes (to compare before/after)
   python3 export.py <app> <variant> --stills DIR --at 0.5 3 12.4 [--safe]   exact stills at those seconds (names first: --at takes every number after it)
   python3 export.py --diff DIR_A DIR_B [--ignore LABEL ...]                 compare two --boxes dumps
@@ -158,19 +159,132 @@ async def png(pg, c):
     return base64.b64decode((await pg.evaluate("s => document.querySelector(s).toDataURL('image/png')", c["canvas"])).split(",")[1])
 
 
-async def check(pw, c, app, v):
-    b, pg = await open_page(pw, c, app, v, True)
-    res = await pg.evaluate("""fps => { const out = {}; const n = typeof NFRAMES === "number" ? NFRAMES : Math.round(DUR * fps);
-      for (let i = 0; i < n; i++) { const t = i / fps; frame(t); for (const h of (window.SAFE_HITS || [])) { const k = h.replace(/\\[.*$/, '').trim(); (out[k] = out[k] || { first: t, last: t, n: 0, at: h }); out[k].last = t; out[k].n++; } }
-      return { frames: n, out, safe: typeof SAFE === 'object' ? SAFE : null }; }""", c["fps"])
-    await close(b)
+# Role checks (safe_area.js mark(..., { role })): where a hook, a caption or a face sits, not only whether it crosses a band.
+ROLE_TOL = 4   # px a box may reach past its zone, or into a face, before it counts
+
+
+def _px(n):
+    return f"{int(round(n))} px"
+
+
+def _overlap(a, b):
+    """Width and height of the overlap of two [x0, y0, x1, y1] boxes (0, 0 when they do not meet)."""
+    return max(0, min(a[2], b[2]) - max(a[0], b[0])), max(0, min(a[3], b[3]) - max(a[1], b[1]))
+
+
+def _bands_under(box, safe):
+    """The app bands a box reaches into, as [(name, px)], the same rules as safe_area.js's band check."""
+    x0, y0, x1, y1 = box
+    out = []
+    if y0 < safe["top"] - 0.5:
+        out.append(("the top bar", safe["top"] - y0))
+    if y1 > safe["bottom"] + 0.5:
+        out.append(("the bottom band", y1 - safe["bottom"]))
+    if x1 > safe["col"] + 0.5 and y1 > safe["colTop"]:
+        out.append(("the button column", x1 - safe["col"]))
+    if x0 < safe["left"] - 0.5:
+        out.append(("the left edge", safe["left"] - x0))
+    if x1 > safe["right"] + 0.5:
+        out.append(("the right edge", x1 - safe["right"]))
+    return out
+
+
+def role_problems(items, safe, zones):
+    """What a frame's role-marked boxes get wrong, as [(key, text, size, label)]: key groups the same problem across frames
+    and labels (every caption word outside the caption zone is one problem), size ranks the worst, label is the box named.
+
+    items: window.SAFE_ITEMS of one frame ({label, role, box, eyes}); safe: SAFE; zones: ZONES (scripts/profiles.json)."""
+    out = []
+    for it in items:
+        role, box, label = it.get("role"), it["box"], it["label"]
+        if role in ("hook", "caption"):
+            name = "hook" if role == "hook" else "captions"
+            z = zones.get(name)
+            if not z:
+                continue
+            gap = {"above": z[1] - box[1], "below": box[3] - z[3], "left of": z[0] - box[0], "right of": box[2] - z[2]}
+            far = {k: v for k, v in gap.items() if v > ROLE_TOL}
+            if far:
+                where = ", ".join(f"{_px(v)} {k}" for k, v in far.items())
+                out.append((f"{role} outside zone", f"{role} outside the {name} zone {z}: {label} {box}, {where} it", max(far.values()), label))
+        if role == "face":
+            for band, px in _bands_under(box, safe):
+                if px > ROLE_TOL:
+                    out.append((f"face under band|{label}|{band}", f"face under {band}: {label} {box}, {_px(px)} in", px, label))
+            for other in items:
+                if other is it or other.get("role") == "face":
+                    continue
+                w, h = _overlap(box, other["box"])
+                if w > ROLE_TOL and h > ROLE_TOL:
+                    out.append((f"face covered|{label}", f"face covered: {other['label']} {other['box']} over {label} {box}, {w} x {h} px", w * h, other["label"]))
+                eyes = it.get("eyes")
+                if eyes:
+                    w, h = _overlap(eyes, other["box"])
+                    if w > 0 and h > 0:
+                        out.append((f"over eyes|{label}", f"over the eyes: {other['label']} {other['box']} on {label}'s eye area {eyes}", w * h, other["label"]))
+    return out
+
+
+def check_report(app, v, res):
+    """The lines --check prints for one app and variant from what the page returned (see check())."""
     s = res["safe"] or {}
     lines = [f"{app} {v}: {res['frames']} frames, bands top {s.get('top')} bottom {s.get('bottom')} column {s.get('col')}"]
     for k, o in sorted(res["out"].items(), key=lambda kv: kv[1]["first"]):
         lines.append(f"  {o['first']:6.2f}-{o['last']:6.2f} s  {o['n']:4d} fr  {o['at']}")
     if not res["out"]:
         lines.append("  nothing crosses a band")
-    print("\n".join(lines), flush=True)
+    roles = res.get("roles")
+    if roles is None:   # the page's safe_area.js is an older copy without window.SAFE_ITEMS
+        lines.append("  NOT CHECKED: hook and caption placement, faces: this page's safe_area.js has no roles (an older copy);")
+        lines.append("    copy scripts/safe_area.js into the page and register them with mark(..., { role: \"hook\" | \"caption\" | \"face\" })")
+    else:
+        if res["problems"]:
+            lines.append("  roles (hook, caption and face against this app's zones):")
+            for k, o in sorted(res["problems"].items(), key=lambda kv: kv[1]["first"]):
+                more = sorted(o["labels"] - {o["label"]})
+                tail = f"; also {', '.join(more[:5])}" + (f" and {len(more) - 5} more" if len(more) > 5 else "") if more else ""
+                lines.append(f"  {o['first']:6.2f}-{o['last']:6.2f} s  {o['n']:4d} fr  {o['at']}{tail}")
+        counts = ", ".join(f"{roles.get(r, 0)} {r}" for r in ("hook", "caption", "face", "graphic"))
+        lines.append(f"  registered: {res['labels']} labels; with a role: {counts}" + ("" if res["problems"] else "; no role problems"))
+        for r, what in (("hook", "hook placement not checked"), ("caption", "caption placement not checked"),
+                        ("face", "faces not checked (under a band, covered, eyes): inspect the stills")):
+            if not roles.get(r):
+                lines.append(f"  NOT CHECKED: 0 {r}s registered: {what}")
+    lines.append("  NOT CHECKED: anything the page does not register, boxes over each other (except on faces), readability:")
+    lines.append("    look at --stills DIR --at <seconds> --safe before calling this clean")
+    return lines
+
+
+async def check(pw, c, app, v):
+    b, pg = await open_page(pw, c, app, v, True)
+    res = await pg.evaluate("""fps => { const out = {}; const n = typeof NFRAMES === "number" ? NFRAMES : Math.round(DUR * fps);
+      const items = []; let hasItems = false;
+      for (let i = 0; i < n; i++) { const t = i / fps; frame(t); for (const h of (window.SAFE_HITS || [])) { const k = h.replace(/\\[.*$/, '').trim(); (out[k] = out[k] || { first: t, last: t, n: 0, at: h }); out[k].last = t; out[k].n++; }
+        if (Array.isArray(window.SAFE_ITEMS)) { hasItems = true; items.push(window.SAFE_ITEMS); } }
+      return { frames: n, out, items: hasItems ? items : null, safe: typeof SAFE === 'object' ? SAFE : null, zones: typeof ZONES === 'object' ? ZONES : null }; }""", c["fps"])
+    await close(b)
+    frames = res.pop("items")
+    res["roles"] = None
+    if frames is not None:
+        zones, safe = res["zones"] or {}, {**{"colTop": 880, "left": 65, "right": 1015}, **(res["safe"] or {})}
+        roles, labels, problems = {}, set(), {}
+        for i, items in enumerate(frames):
+            t = i / c["fps"]
+            for it in items:
+                labels.add(it["label"])
+                if it.get("role"):
+                    roles.setdefault(it["role"], set()).add(it["label"])
+            seen = set()
+            for key, text, px, label in role_problems(items, safe, zones):
+                o = problems.setdefault(key, {"first": t, "last": t, "n": 0, "at": text, "px": px, "label": label, "labels": set()})
+                o["labels"].add(label)
+                if key not in seen:   # frames, not boxes
+                    seen.add(key)
+                    o["last"], o["n"] = t, o["n"] + 1
+                if px > o["px"]:
+                    o["at"], o["px"], o["label"] = text, px, label
+        res.update(roles={r: len(ls) for r, ls in roles.items()}, labels=len(labels), problems=problems)
+    print("\n".join(check_report(app, v, res)), flush=True)
 
 
 async def boxes(pw, c, app, v, out):
