@@ -54,6 +54,7 @@ Place `app-export.json` alongside `export.py`. Paths resolve relative to `root`,
 - `port` *(optional, default `8810`)*: `export.py` serves `root` itself on this port. If another server already holds it, a free port is used instead and printed, so another server's page is never captured. `--port N` overrides it for one run.
 - `use_existing_server` *(optional)*: Set `true` to export from a server you already run on `port` (for example a dev server that compiles the page) instead of serving `root`. Fails if nothing listens there.
 - `hooks` *(optional)*: Custom JS strings (`ready`, `setup`, `settled`) when the defaults in `export.py` do not match the page.
+- **`all` render:** `export.py --config app-export.json all [variant]` writes the tightest layout to one file, `<out>/all/<name>-all.mp4`, for `audit.py` (Mode A on an editable page). It is never posted: no caption, no review sheet.
 - **As-is render:** `export.py --config app-export.json --render-as-is OUT.mp4 [variant]` writes one video of the page with no `?app=` (what a browser shows) and the variant's audio, for `audit.py`, so the current layout can be audited before anything changes.
 - `post` *(optional)*: Sidecar caption (`caption`) and DM text (`dm`, plain `.txt` or `.json` with `dmText`) copied beside rendered videos as `<stem>-caption.txt` and `<stem>-bundle-dm.txt`. Each field accepts a path, an app map, or `null` to omit. Variant overrides go under `variants.<v>.post`. Without a `caption`, the agent drafts `<out>/<app>/<name>-<app>-caption.txt` per app (SKILL.md, "Post captions"); `null` means none on purpose. After an export, and with `--captions`, `export.py` lists each app's caption file and which are missing.
 
@@ -82,6 +83,8 @@ Give an element a role and `--check` also checks where it sits, against the acti
 | `markText(ctx, s, x, y, size, "center", { role: "caption" })` | the box reaching outside `zones.captions` |
 | `mark(ctx, x0, y0, x1, y1, "host", { role: "face", eyes: [ey0, ey1] })` | the face under a band; any other registered box over the face; any box over its eye area (`eyes`: `[y0, y1]` across the face, or `[x0, y0, x1, y1]`) |
 | no role, or `{ role: "graphic" }` | the band check only, as before |
+
+With Apple Vision available (macOS, `swiftc`), `--check` also renders clean frames every `--eyes-every` seconds (default 0.5; `0` skips it), finds each speaker's eyes with Vision's face landmarks, and lists every registered box (other than a face) over an eye outline, whether or not the face is registered. A frame where an overlay hides the face uses the eyes from the nearest frame where Vision saw them (within 3 s). Without Vision it prints `NOT CHECKED: the speaker's eyes by Apple Vision: <why>`.
 
 An unknown role, or `eyes` that is not 2 or 4 numbers, throws, like an unknown `?app=`. Band lines print as before; role findings follow under `roles`, then a `registered:` count per role.
 

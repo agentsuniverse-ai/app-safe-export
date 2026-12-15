@@ -12,14 +12,26 @@
 // A synthetic 1-second page for tests/test_checks.py. Everything is drawn in code and laid out wrong on purpose:
 // the title sits far below the hook zone, a badge sits on the face's eyes, and a logo sits under the button column.
 // ?roles=0 registers the same boxes without roles, as a page written before roles existed would.
+// ?face=photo draws out/face.png (a synthetic face tests/test_checks.py makes) and registers no face, so only Apple
+// Vision's eye check can see it; &badge=eyes puts the badge on its eyes for the first half second, &badge=side beside it.
 const DUR = 1, ctx = document.getElementById("c").getContext("2d");
-const ROLES = new URLSearchParams(location.search).get("roles") !== "0";
+const Q = new URLSearchParams(location.search);
+const ROLES = Q.get("roles") !== "0", PHOTO = Q.get("face") === "photo", BADGE = Q.get("badge");
 const role = (r, extra) => (ROLES ? { role: r, ...(extra || {}) } : false);
+const IMG = new Image();
+if (PHOTO) { window.__EXPORT_READY = false; window.ready = new Promise(r => { IMG.onload = () => { window.__EXPORT_READY = true; r(); }; }); IMG.src = "out/face.png"; }
 function frame(t) {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   const g = ctx.createLinearGradient(0, 0, 0, 1920);
   g.addColorStop(0, "#1d2b3a"); g.addColorStop(1, "#0b1016");
   ctx.fillStyle = g; ctx.fillRect(0, 0, 1080, 1920);
+  if (PHOTO) {
+    if (IMG.complete && IMG.naturalWidth) ctx.drawImage(IMG, 0, 0, 1080, 1920);
+    const at = BADGE === "side" ? [800, 690, 1000, 750] : BADGE === "eyes" && t < 0.5 ? [400, 690, 680, 750] : null;
+    if (at) { ctx.fillStyle = "#ffd400"; ctx.fillRect(at[0], at[1], at[2] - at[0], at[3] - at[1]); mark(ctx, ...at, "badge"); }
+    safeView(ctx);
+    return;
+  }
   // a face: an oval with two eyes, registered with its eye band
   ctx.fillStyle = "#c98f6b"; ctx.beginPath(); ctx.ellipse(540, 730, 160, 200, 0, 0, 7); ctx.fill();
   ctx.fillStyle = "#222"; ctx.beginPath(); ctx.arc(480, 700, 16, 0, 7); ctx.arc(600, 700, 16, 0, 7); ctx.fill();

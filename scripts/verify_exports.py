@@ -6,6 +6,8 @@
         For a file in an instagram/, tiktok/ or youtube/ folder, also its post caption, at the path export.py plans
         (the app folder's <name>-<app>-caption.txt, or <stem>-caption.txt beside the video): its length and hashtags
         against the working limits in profiles.json, MISSING, or "none on purpose" for an app whose post.caption is null.
+        Builds whose instagram, tiktok and youtube files decode to the same frames end with an IDENTICAL BUILDS notice
+        (in --json, "same_frames_as" on each file): no app shifted the layout, which review-report.md must say.
         --config app-export.json reads the project's config (it is also found by itself in a folder above the videos).
 
   verify_exports.py --compare OLD NEW --at 3.0,17.0 [--box 0,300,1080,1250]
@@ -148,6 +150,36 @@ def caption_info(video, limits=None, config=None):
             "expected": expected, "others": others}
 
 
+def frames_hash(path):
+    """MD5 of every decoded video frame (the picture only, not the container), or None when ffmpeg cannot read it."""
+    p = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-map", "0:v:0", "-f", "hash", "-hash", "md5", "-"], capture_output=True, text=True)
+    return (p.stdout.strip().split("=", 1)[-1] or None) if p.returncode == 0 else None
+
+
+def build_of(path, app):
+    """The build an export belongs to: its stem without the last -<app> (<name>-<app>[-<variant>] gives <name>[-<variant>])."""
+    stem = os.path.splitext(os.path.basename(path))[0]
+    k = stem.rfind(f"-{app}")
+    return stem[:k] + stem[k + len(app) + 1:] if k >= 0 else stem
+
+
+def identical_builds(paths):
+    """[(build, [apps])] for each build (name and variant) whose instagram, tiktok and youtube files show the same frames:
+    no app shifted the layout. Builds made for fewer than two apps are left out."""
+    groups = {}
+    for p in paths:
+        app, _ = app_of(p)
+        if app:
+            groups.setdefault(build_of(p, app), {})[app] = p
+    out = []
+    for build, by_app in sorted(groups.items()):
+        if len(by_app) >= 2:
+            hashes = {frames_hash(p) for p in by_app.values()}
+            if len(hashes) == 1 and None not in hashes:
+                out.append((build, sorted(by_app)))
+    return out
+
+
 def run(cmd):
     return subprocess.run(cmd, capture_output=True, text=True)
 
@@ -277,6 +309,13 @@ def main():
     assert given or not a.config, f"could not read {a.config} as an app-export.json"
     for r in results:
         r["_caption"] = caption_info(r["path"], limits, given or find_config(r["path"]))
+    same = identical_builds([r["path"] for r in results])
+    same_by_path = {}
+    for r in results:
+        app, _ = app_of(r["path"])
+        for build, apps in same:
+            if app in apps and build_of(r["path"], app) == build:
+                same_by_path[r["path"]] = [x for x in apps if x != app]
     if a.json:
         out = [
             {
@@ -291,6 +330,7 @@ def main():
                 "peak_dbfs": r["peak_dbfs"],
                 **({"app": r["_caption"]["app"], "caption_status": r["_caption"]["status"], "caption": r["_caption"]["caption"],
                     "caption_clash": r["_caption"]["others"]} if r["_caption"] else {}),
+                **({"same_frames_as": same_by_path[r["path"]]} if r["path"] in same_by_path else {}),
             }
             for r in results
         ]
@@ -315,6 +355,9 @@ def main():
         if ci and ci["others"]:
             print(f"    caption CLASH: this app folder also holds {', '.join(os.path.basename(x) for x in ci['others'])}; "
                   f"keep one caption, named {os.path.basename(ci['expected'] or '')}")
+    for build, apps in same:
+        print(f"IDENTICAL BUILDS: {build}: {', '.join(apps)} show the same frames: no app shifted the layout. "
+              "Say so at the top of review-report.md (one layout already clears every app's bands, or the page ignores ?app=).")
 
 
 if __name__ == "__main__":

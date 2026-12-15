@@ -3,6 +3,7 @@
 
   audit.py VIDEO [--apps instagram,tiktok,youtube] [--every 0.5] [--out DIR]
            [--profiles FILE] [--layout auto|talking-head|graphics] [--save-stills] [--no-faces]
+           [--camera | --camera-region X0,Y0,X1,Y1] [--hook-seconds 3] [--no-vision]
 
 Probes video metadata and audio loudness, checks 9:16 aspect ratio and resolution,
 detects crisp text/graphic intrusions into each platform's danger bands (top bar,
@@ -13,6 +14,11 @@ Everything it finds is a RAW HIT, not a verdict: a platform with hits is "NEEDS 
 "NO RAW HITS", never PASS. Each hit is labelled "graphic" (crisp or two-tone edges: text, cards, boxes), "soft" (soft
 edges: the camera picture, such as a hand, a microphone or the room, or soft/upscaled text) or "face" (a face OpenCV found
 under a band, when OpenCV is installed). Every hit is listed, whatever its label: open each one.
+Two placement checks add raw hits too: the opening headline (the largest block of text above the caption zone in the
+first --hook-seconds) outside each app's hook zone ("hook_placement"), and any text or drawn overlay over a speaker's eyes
+as Apple Vision's face landmarks outline them ("eyeline"; macOS, see vision.py; skipped with a note elsewhere).
+--camera (or --camera-region) marks camera footage: there only text or a drawn fill is a hit; the camera picture itself
+(skin, arms, the room) is listed under camera_hits instead.
 Only a verified issues.json, written after looking at every hit, carries PASS, WARN or FAIL (see SKILL.md).
 Each sampled frame is also kept at full size in a temporary folder while the scan runs (about 2 MB a frame, at most
 120 frames), to judge every hit on the full picture; the folder is removed at the end.
@@ -65,6 +71,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 from verify_exports import measure_file
+import vision
 
 
 def load_profiles(path=None):
@@ -531,6 +538,159 @@ def classify_region(im, region):
     return "soft", crisp, tone
 
 
+# Camera footage (--camera, --camera-region): sharp video of a person (skin, arms, a desk edge, a microphone) has crisp
+# edges too, so inside the camera region crispness says nothing. There a detection counts as an overlay only on overlay
+# evidence: TEXT_STROKES or more of its strong edges (a luma step of STROKE_STEP over 2 px) meet an opposite edge within
+# STROKE_PAIR px (the two sides of a letter's stroke), or FLAT_CARD or more of its 6 px blocks are flat to 2 levels (a
+# drawn card or badge; a camera picture always carries noise). Anything else there is "camera": set aside in camera_hits,
+# never a raw hit. Measured on synthetic frames: a crisp camera picture 0.00 to 0.07 paired and 0.00 flat; captions with
+# and without an outline 0.86 to 0.97 paired; a plain card 0.997 flat. The same test picks the opening headline (text)
+# for the hook check and the overlays checked against the speaker's eyes.
+STROKE_STEP, STROKE_PAIR, TEXT_STROKES, MIN_STROKES, FLAT_CARD = 40.0, 28, 0.5, 40, 0.30
+
+
+def _crop(im, region):
+    a = np.asarray(im, dtype=np.float32)
+    sx, sy = a.shape[1] / 1080.0, a.shape[0] / 1920.0
+    x0, y0, x1, y1 = [int(round(v)) for v in (region[0] * sx, region[1] * sy, region[2] * sx, region[3] * sy)]
+    return a[max(0, y0):max(0, y1), max(0, x0):max(0, x1)]
+
+
+def stroke_share(im, region):
+    """(strong edges, share of them paired with an opposite edge within STROKE_PAIR px) in region of a 1080x1920 image."""
+    c = _crop(im, region)
+    if c.shape[0] < 6 or c.shape[1] < 6:
+        return 0, 0.0
+    Y = 0.299 * c[..., 0] + 0.587 * c[..., 1] + 0.114 * c[..., 2]
+    events = paired = 0
+    for A in (Y, Y.T):
+        g = A[:, 2:] - A[:, :-2]
+        s = np.where(g >= STROKE_STEP, 1, np.where(g <= -STROKE_STEP, -1, 0))
+        start = (s != 0) & np.concatenate([np.ones((s.shape[0], 1), bool), s[:, 1:] != s[:, :-1]], axis=1)
+        rr, cc = np.nonzero(start)   # one event per run of same-sign edge pixels, in row order
+        if not rr.size:
+            continue
+        sign, pos = s[rr, cc], rr * (A.shape[1] + STROKE_PAIR + 10) + cc   # rows never pair with each other
+        opp = (sign[1:] != sign[:-1]) & (np.diff(pos) <= STROKE_PAIR)
+        p = np.zeros(rr.size, bool)
+        p[1:] |= opp
+        p[:-1] |= opp
+        events, paired = events + rr.size, paired + int(p.sum())
+    return events, (paired / events if events else 0.0)
+
+
+def flat_share(im, region, k=6):
+    """Share of region's k x k blocks whose every channel stays within 2 levels (a drawn fill) of a 1080x1920 image."""
+    c = _crop(im, region)
+    h, w = (c.shape[0] // k) * k, (c.shape[1] // k) * k
+    if h < k or w < k:
+        return 0.0
+    b = c[:h, :w].reshape(h // k, k, w // k, k, 3)
+    return float(((b.max(axis=(1, 3)) - b.min(axis=(1, 3))).max(axis=-1) <= 2).mean())
+
+
+def is_text(im, region):
+    n, share = stroke_share(im, region)
+    return n >= MIN_STROKES and share >= TEXT_STROKES
+
+
+def overlay_evidence(im, region):
+    """True when region holds text or a drawn flat fill (see above), whatever is behind it."""
+    return is_text(im, region) or flat_share(im, region) >= FLAT_CARD
+
+
+def _inside_share(box, region):
+    """Share of box's area inside region (0 when box has no area)."""
+    w = max(0, min(box[2], region[2]) - max(box[0], region[0]))
+    h = max(0, min(box[3], region[3]) - max(box[1], region[1]))
+    area = max(0, box[2] - box[0]) * max(0, box[3] - box[1])
+    return (w * h / area) if area else 0.0
+
+
+def classify_hit(im, region, camera=None):
+    """classify_region, except inside the camera region (camera: [x0, y0, x1, y1] or None): "graphic" on overlay
+    evidence, else "camera"."""
+    if camera and _inside_share(region, camera) >= 0.5:
+        n, crisp = edge_crispness(im, region)
+        return ("graphic" if overlay_evidence(im, region) else "camera"), crisp, two_tone_share(im, region)
+    return classify_region(im, region)
+
+
+HOOK_TOL = 8   # px a headline may reach past its hook zone
+
+
+def _merge(a, b):
+    return [min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])]
+
+
+def headline_block(text_boxes):
+    """The largest block of text lines: the biggest box grown by every box within 60 px below or above and 120 px aside."""
+    if not text_boxes:
+        return None
+    rest = sorted(text_boxes, key=lambda b: -(b[2] - b[0]) * (b[3] - b[1]))
+    block, rest = list(rest[0]), rest[1:]
+    grown = True
+    while grown:
+        grown = False
+        for b in list(rest):
+            if b[1] <= block[3] + 60 and b[3] >= block[1] - 60 and b[0] <= block[2] + 120 and b[2] >= block[0] - 120:
+                block, grown = _merge(block, b), True
+                rest.remove(b)
+    return block
+
+
+def hook_gap(box, zone):
+    """{side: px} by which box reaches past zone on each side, past HOOK_TOL."""
+    gap = {"above": zone[1] - box[1], "below": box[3] - zone[3], "left of": zone[0] - box[0], "right of": box[2] - zone[2]}
+    return {k: int(round(v)) for k, v in gap.items() if v > HOOK_TOL}
+
+
+def _hook_and_eyes(sampled, frame_boxes, hook_seconds, cap_top, vision_on):
+    """From the full-size frames: the opening headline per frame (text above cap_top in the first hook_seconds) and the
+    overlay boxes over a speaker's eyes (Apple Vision landmark outlines, see vision.py). Returns (headlines [(t, box)],
+    eye hits [(t, box, [(eye, share)], found_at)], eyes summary)."""
+    times = [t for t, _, _ in sampled]
+    faces = [[] for _ in sampled]
+    note = "turned off (--no-vision)"
+    if vision_on:
+        try:
+            res, why = vision.landmarks([p for _, _, p in sampled])
+        except Exception as exc:   # never let the optional pass stop the scan
+            res, why = None, f"the Vision pass failed ({type(exc).__name__})"
+        if res is not None:
+            for i, (_, _, p) in enumerate(sampled):
+                with Image.open(p) as shot:
+                    w, h = shot.size
+                faces[i] = vision.scale_faces(res.get(p, []), 1080.0 / w, 1920.0 / h)
+            note = None
+        else:
+            note = why
+    carried = vision.carry_faces(times, faces) if note is None else [([], None)] * len(times)
+    headlines, eye_hits = [], []
+    for i, (t, boxes) in enumerate(frame_boxes):
+        fs, found_at = carried[i]
+        opening = t <= hook_seconds
+        if not boxes or not (opening or fs):
+            continue
+        im = Image.open(sampled[i][2]).convert("RGB")
+        text = [b for b in boxes if is_text(im, b)]
+        if opening:
+            block = headline_block([b for b in text if b[3] <= cap_top])
+            if block:
+                headlines.append((t, block))
+        if fs:
+            # only text or a drawn fill counts: a bare eye or brow has no paired strokes and no flat fill
+            over = [b for b in boxes if b in text or flat_share(im, b) >= FLAT_CARD]
+            for _, label, box, hit in vision.eye_problems(fs, [("overlay", b) for b in over]):
+                eye_hits.append((t, box, hit, found_at))
+    eyes = {"checked": note is None, "detector": "apple-vision-face-landmarks" if note is None else None,
+            "frames_with_faces": sum(1 for f in faces if f), "frames_scanned": len(sampled),
+            "note": ("Eyes from Apple Vision's face landmark outlines; a frame where Vision found no face uses the nearest "
+                     f"frame's within {vision.EYE_CARRY:g} s, and frames with no face near them are not checked" if note is None
+                     else f"Eyes not checked: {note}; inspect the stills")}
+    return headlines, eye_hits, eyes
+
+
 def _face_detector():
     """OpenCV's bundled frontal-face detector, or (None, why) when OpenCV is missing or incomplete. Never required."""
     try:
@@ -603,8 +763,14 @@ def audit_video(
     layout="auto",
     save_stills_path=None,
     faces=True,
+    camera=None,
+    hook_seconds=3.0,
+    vision_on=True,
 ):
-    """Run the automated safe-zone scan on video_path and return the audit dict: raw hits needing review, never a verdict."""
+    """Run the automated safe-zone scan on video_path and return the audit dict: raw hits needing review, never a verdict.
+
+    camera: [x0, y0, x1, y1] on 1080x1920 where the picture is camera footage ([0, 0, 1080, 1920] for full-frame
+    footage), or None. hook_seconds: the opening window searched for the headline. vision_on: the Apple Vision eye pass."""
     P = load_profiles(profiles_path)
     labels = P.get("labels") or {}
     meta = probe_video(video_path)
@@ -645,7 +811,10 @@ def audit_video(
                 continue
             im = Image.open(sampled[i][2]).convert("RGB")
             for j, b, app, zone in todo:
-                judged[(i, j, app, zone)] = classify_region(im, _band_region(zone, b, bands[app]))
+                judged[(i, j, app, zone)] = classify_hit(im, _band_region(zone, b, bands[app]), camera)
+
+        cap_top = ((P["profiles"].get("all") or {}).get("zones") or {}).get("captions", [0, 1120])[1]
+        headlines, eye_hits, eyes = _hook_and_eyes(sampled, frame_boxes, hook_seconds, cap_top, vision_on)
 
     platforms_out = {}
     for app in apps:
@@ -727,10 +896,51 @@ def audit_video(
                 "_intrusion": 10,
             })
 
+        camera_hits = [{"zone": cl["zone"], "t_start": round(cl["t_start"], 2), "t_end": round(cl["t_end"], 2),
+                        "bbox": cl["bbox"]} for cl in clusters if cl["_kind"] == "camera"]
+        clusters = [cl for cl in clusters if cl["_kind"] != "camera"]
+
+        # The opening headline against this app's hook zone: the frame where the text block is largest.
+        hook = {"checked": False, "note": f"no headline text found in the first {hook_seconds:g} s: check the hook by eye"}
+        if headlines and Z.get("hook"):
+            t_h, box_h = max(headlines, key=lambda x: (x[1][2] - x[1][0]) * (x[1][3] - x[1][1]))
+            far = hook_gap(box_h, Z["hook"])
+            hook = {"checked": True, "t": t_h, "box": box_h, "zone": Z["hook"], "inside": not far}
+            if far:
+                ts = [t for t, b in headlines if hook_gap(b, Z["hook"])]
+                where = ", ".join(f"{v} px {k}" for k, v in far.items())
+                clusters.append({"zone": "hook_placement", "severity": "fail" if max(far.values()) >= 16 else "warn",
+                                 "t_start": min(ts), "t_end": max(ts), "t_peak": t_h, "bbox": box_h, "_intrusion": max(far.values()),
+                                 "_kind": "graphic", "_n": len(ts), "_crisp": None, "_tone": None,
+                                 "_msg": (f"Opening headline spans x={box_h[0]}-{box_h[2]}, y={box_h[1]}-{box_h[3]}, outside the {label} "
+                                          f"hook zone {Z['hook']}: {where} it.",
+                                          f"Move the headline inside the hook zone (x={Z['hook'][0]}-{Z['hook'][2]}, y={Z['hook'][1]}-{Z['hook'][3]}).")})
+        # Overlays over the speaker's eyes (the same for every app; listed under each so each column shows it).
+        eye_cl = []
+        for t, box, hit, found_at in eye_hits:
+            m = next((c for c in eye_cl if t - c["t_end"] <= max(every * 2.2, 1.2) and _boxes_overlap_similar(c["bbox"], box)), None)
+            share = max(s for _, s in hit)
+            if m:
+                m["t_end"] = t
+                m["_n"] += 1
+                if share > m["_intrusion"] / 100.0:
+                    m.update(t_peak=t, bbox=list(box), _intrusion=int(round(share * 100)), _hit=hit, _found=found_at)
+                continue
+            eye_cl.append({"zone": "eyeline", "severity": "fail", "t_start": t, "t_end": t, "t_peak": t, "bbox": list(box),
+                           "_intrusion": int(round(share * 100)), "_kind": "graphic", "_n": 1, "_crisp": None, "_tone": None,
+                           "_hit": hit, "_found": found_at})
+        for c in eye_cl:
+            eyes_s = " and ".join(f"{'left' if e == 'leftEye' else 'right'} eye ({s:.0%})" for e, s in c["_hit"])
+            seen = "" if c["_found"] == c["t_peak"] else f" (eyes as Vision found them at {c['_found']:.2f} s: the face is hidden here)"
+            c["_msg"] = (f"Overlay x={c['bbox'][0]}-{c['bbox'][2]}, y={c['bbox'][1]}-{c['bbox'][3]} covers the speaker's {eyes_s} of "
+                         f"Apple Vision's eye outline{seen}.",
+                         "Move the overlay off the eyes: above the brows, beside the face, or into the caption zone.")
+        clusters += eye_cl
+
         for cl in clusters:
             if cl["_kind"] == "face" and (cl["_n"] < 2 or cl["zone"] == "side_bleed"):
                 continue   # one sampled frame only is most likely the detector's mistake; faces are checked against the apps' UI, not the edge margin
-            msg, fix = _issue_copy(cl["zone"], cl["bbox"], cl["_intrusion"], label, S, Z)
+            msg, fix = cl.get("_msg") or _issue_copy(cl["zone"], cl["bbox"], cl["_intrusion"], label, S, Z)
             kind, crisp = cl["_kind"], cl["_crisp"]
             if kind == "face":
                 msg = "Face (found by OpenCV, which can be wrong) " + msg[len("Text/graphic "):]
@@ -776,11 +986,18 @@ def audit_video(
             "kinds": kinds,
             "issues": clean_issues,
             "recommended_times": rec,
+            "hook": hook,
+            "camera_hits": camera_hits,
         }
 
     return {
         "verified": False,
         "reviewer": "automated",
+        "camera": {"region": list(camera) if camera else None,
+                   "note": ("Inside the camera region a detection is a raw hit only on overlay evidence (text strokes or a "
+                            "flat drawn fill); the rest is listed under each platform's camera_hits, not judged") if camera
+                   else "No camera region given (--camera / --camera-region): sharp camera footage can show as text/graphic hits"},
+        "eyes": eyes,
         "faces": {
             "checked": bool(det),
             "detector": "opencv-haar-frontalface" if det else None,
@@ -817,7 +1034,15 @@ def main():
     ap.add_argument("--layout", choices=["auto", "talking-head", "graphics"], default="auto")
     ap.add_argument("--save-stills", action="store_true", help="Save unobstructed inspect-frames.png contact sheet")
     ap.add_argument("--no-faces", action="store_true", help="Skip the optional OpenCV face pass")
+    ap.add_argument("--camera", action="store_true", help="The whole frame is camera footage (a talking head): see camera_hits")
+    ap.add_argument("--camera-region", metavar="X0,Y0,X1,Y1", help="Only this part of the 1080x1920 frame is camera footage")
+    ap.add_argument("--hook-seconds", type=float, default=3.0, help="Opening window searched for the headline (default: 3)")
+    ap.add_argument("--no-vision", action="store_true", help="Skip the Apple Vision eye pass (macOS)")
     a = ap.parse_args()
+    camera = [0, 0, 1080, 1920] if a.camera else None
+    if a.camera_region:
+        camera = [float(v) for v in a.camera_region.split(",")]
+        assert len(camera) == 4 and camera[0] < camera[2] and camera[1] < camera[3], "--camera-region takes X0,Y0,X1,Y1 on 1080x1920"
 
     apps = [x.strip().lower() for x in a.apps.split(",") if x.strip()]
     os.makedirs(a.out, exist_ok=True)
@@ -831,6 +1056,9 @@ def main():
         layout=a.layout,
         save_stills_path=stills_path,
         faces=not a.no_faces,
+        camera=camera,
+        hook_seconds=a.hook_seconds,
+        vision_on=not a.no_vision,
     )
 
     out_json = os.path.join(a.out, "audit.json")
@@ -857,6 +1085,13 @@ def main():
             print(f"    #{it['id']} [{it.get('kind', 'graphic')}] {it['t_start']:.1f}-{it['t_end']:.1f}s {it['zone']}: {it['message']}")
         if len(data["issues"]) > len(shown):
             print(f"    ... {len(data['issues']) - len(shown)} more in audit.json")
+        hk = data["hook"]
+        print(f"    hook: headline {hk['box']} at {hk['t']:.2f} s " + ("inside" if hk["inside"] else "OUTSIDE") + f" the hook zone {hk['zone']}"
+              if hk["checked"] else f"    hook NOT CHECKED: {hk['note']}")
+        if data["camera_hits"]:
+            print(f"    camera: {len(data['camera_hits'])} detections in the camera picture set aside (camera_hits in audit.json)")
+    print(f"Camera: {result['camera']['note']}")
+    print(f"Eyes: {result['eyes']['note']}" + (f" ({result['eyes']['frames_with_faces']} of {result['eyes']['frames_scanned']} frames had a face)" if result["eyes"]["checked"] else ""))
     print(f"Faces: {result['faces']['note']}" + (f" ({result['faces']['frames_with_faces']} of {result['faces']['frames_scanned']} frames had one)" if result["faces"]["checked"] else ""))
     print("Next: open inspect-frames.png and every hit's frame, then write a verified issues.json (SKILL.md) before saying PASS or FAIL.")
     print(f"Wrote: {out_json}")

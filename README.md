@@ -14,6 +14,8 @@ Instagram Reels, TikTok and YouTube Shorts each draw their own buttons and text 
 
 Every export ends with one caption file per app (`<name>-<app>-caption.txt` beside the video), the text to paste when posting. If your project supplies a caption it is used as is; otherwise Claude drafts one per app from the video's own words and on-screen text (Instagram: the hook first; TikTok: short; YouTube Shorts: a title line, then a short description) and marks it as a draft for you to edit.
 
+The audit also measures two placements: the opening headline against each app's hook zone, and any text or overlay over the speaker's eyes (Apple Vision's face landmark outline, on macOS). For a talking-head video, pass `--camera`: the camera picture itself (skin, arms, the room) is set aside, and only text or drawn graphics count as hits.
+
 The scripts flag; they don't judge. A scan on its own says **NEEDS REVIEW** with each raw hit labelled text/graphic, soft edges (the camera picture, or soft text), or face, and the page check lists what it could **not** check. PASS or FAIL comes only after every hit has been looked at.
 
 ## Install
@@ -47,6 +49,7 @@ Or copy the folder to `.claude/skills/app-safe-export/` inside a single project.
 - `ffmpeg` and `ffprobe` on your PATH (any build; no libass needed)
 - `pip install -r requirements.txt`
 - Optional: `pip install opencv-python-headless` adds a face pass to the audit (faces under the apps' buttons and bars). Without it the audit says faces were not checked.
+- Optional, macOS: `swiftc` (`xcode-select --install`) adds the speaker eye check with Apple Vision. A small helper is compiled once into `~/Library/Caches/app-safe-export` (or `$APP_SAFE_EXPORT_CACHE`). Elsewhere the eyes are reported as not checked.
 
 Exporting an HTML canvas page also needs Playwright and Google Chrome itself. Playwright's bundled Chromium won't do.
 
@@ -60,7 +63,7 @@ pip install playwright
 Every script runs on its own. Run any of them with `--help` for its options.
 
 ```bash
-# Audit a finished video
+# Audit a finished video (add --camera for talking-head footage)
 python3 scripts/audit.py final.mp4 --out final-safe-review --every 0.5 --save-stills
 
 # Clean footage + subtitles -> three app-safe exports
@@ -72,6 +75,8 @@ python3 scripts/verify_exports.py ./clip-safe-export --json
 
 # A canvas page as it is now, as one video to audit (see page-contract.md for app-export.json)
 python3 scripts/export.py --config app-export.json --render-as-is before.mp4
+# ...or its tightest "all" layout, as one file in <out>/all/
+python3 scripts/export.py --config app-export.json all
 ```
 
 Run the tests with `python3 -m unittest discover -s tests` (the page tests need Playwright and Chrome, and are skipped without them).
@@ -100,6 +105,7 @@ scripts/export.py           exports a canvas page once per app
 scripts/safe_area.js        drop-in helper for canvas pages
 scripts/verify_exports.py   measures finished exports
 scripts/band_sheet.py       contact sheet of the danger bands
+scripts/vision.py           speaker eyes from Apple Vision face landmarks (macOS), with face_landmarks.swift
 docs/                       example audit & export review screenshots, made from docs/demo/ (a synthetic page)
 evals/evals.json            test prompts for the skill
 tests/                      unit and page tests on a synthetic canvas page

@@ -9,6 +9,8 @@
   "apps": ["instagram", "tiktok", "youtube"],
   "variants": {
     "main": { "query": "" },
-    "noroles": { "query": "roles=0" }
+    "noroles": { "query": "roles=0" },
+    "photo-eyes": { "query": "face=photo&badge=eyes", "apps": ["instagram"] },
+    "photo-side": { "query": "face=photo&badge=side", "apps": ["instagram"] }
   }
 }

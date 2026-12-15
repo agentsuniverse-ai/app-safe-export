@@ -6,8 +6,11 @@ Copy this file next to the project's page together with an app-export.json (see 
   python3 export.py                              every app x every variant into <out>/<app>/<variant>/ (or <out>/<app>/ with "flat")
   python3 export.py tiktok                       one app, all its variants
   python3 export.py youtube b                    one video
+  python3 export.py all [variant]                one file of the tightest ("all") layout, for audit.py; never posted
   python3 export.py --check [app] [variant]      no export: step every frame, list what crosses that app's bands, where
-                                                 boxes marked with a role (hook, caption, face) sit wrong, and what it could not check
+                                                 boxes marked with a role (hook, caption, face) sit wrong, which boxes cover a
+                                                 speaker's eyes (Apple Vision landmarks, macOS; --eyes-every 0 skips it), and
+                                                 what it could not check
   python3 export.py --boxes DIR [app] [variant]  no export: dump every frame's registered boxes (to compare before/after)
   python3 export.py <app> <variant> --stills DIR --at 0.5 3 12.4 [--safe]   exact stills at those seconds (names first: --at takes every number after it)
   python3 export.py --diff DIR_A DIR_B [--ignore LABEL ...]                 compare two --boxes dumps
@@ -24,7 +27,8 @@ Optional config settings:
   "flat": true                         put videos and variant post files directly in <out>/<app>/ (variant "main" drops suffix)
   "strip_metadata": true               drop container metadata, chapters, and version tags in the same ffmpeg pass
 
-"all" is the combined-tightest layout; it can be checked, dumped, and stilled but is not exported per app.
+"all" is the combined-tightest layout; it can be checked, dumped and stilled, and `export.py all [variant]` renders it to one
+file, <out>/all/<name>-all.mp4, for audit.py (Mode A on an editable page). It is never posted and gets no caption.
 --render-as-is opens the page with no ?app= (what a browser shows; "all" on a page that loads safe_area.js) and writes one
 .mp4 with the variant's audio, so audit.py can show what the current layout gets wrong before anything is changed.
 
@@ -234,6 +238,34 @@ def role_problems(items, safe, zones):
     return out
 
 
+def _vision():
+    """scripts/vision.py beside this file or in the installed skill, or None (export.py may be copied on its own)."""
+    for d in (HERE, os.path.join(os.getcwd(), ".claude", "skills", "app-safe-export", "scripts"),
+              os.path.expanduser("~/.claude/skills/app-safe-export/scripts")):
+        if os.path.isfile(os.path.join(d, "vision.py")):
+            if d not in sys.path:
+                sys.path.insert(0, d)
+            import vision
+            return vision
+    return None
+
+
+def eye_problems(times, faces, frames_items):
+    """[(i, key, text, size, label)] for registered boxes over a speaker's eyes as Apple Vision outlines them, on the
+    sampled frames. times: their seconds; faces: Vision's faces per frame (1080 x 1920); frames_items: SAFE_ITEMS per frame.
+    A frame where Vision found no face (an overlay can hide it) uses the faces of the nearest frame with one (vision.py)."""
+    vision = _vision()
+    out = []
+    for i, (fs, found_at) in enumerate(vision.carry_faces(times, faces)):
+        boxes = [(it["label"], it["box"]) for it in frames_items[i] if it.get("role") != "face"]
+        for _, label, box, hit in vision.eye_problems(fs, boxes):
+            eyes = " and ".join(f"{'left' if e == 'leftEye' else 'right'} eye {s:.0%}" for e, s in hit)
+            seen = "" if found_at == times[i] else f", eyes from {found_at:.2f} s (hidden here)"
+            out.append((i, f"over eyes (Vision)|{label}", f"over the speaker's eyes (Apple Vision outline): {label} {box} covers the {eyes}{seen}",
+                        int(round(100 * max(s for _, s in hit))), label))
+    return out
+
+
 def check_report(app, v, res):
     """The lines --check prints for one app and variant from what the page returned (see check())."""
     s = res["safe"] or {}
@@ -248,7 +280,7 @@ def check_report(app, v, res):
         lines.append("    copy scripts/safe_area.js into the page and register them with mark(..., { role: \"hook\" | \"caption\" | \"face\" })")
     else:
         if res["problems"]:
-            lines.append("  roles (hook, caption and face against this app's zones):")
+            lines.append("  roles (hook, caption and face against this app's zones; eyes by Apple Vision):")
             for k, o in sorted(res["problems"].items(), key=lambda kv: kv[1]["first"]):
                 own = o["spans"][o["label"]]   # each label's own first and last second, never one span for the group
                 more = sorted((l for l in o["spans"] if l != o["label"]), key=lambda l: o["spans"][l][0])
@@ -257,16 +289,38 @@ def check_report(app, v, res):
                 lines.append(f"  {own[0]:6.2f}-{own[1]:6.2f} s  {own[2]:4d} fr  {o['at']}{tail}")
         counts = ", ".join(f"{roles.get(r, 0)} {r}" for r in ("hook", "caption", "face", "graphic"))
         lines.append(f"  registered: {res['labels']} labels; with a role: {counts}" + ("" if res["problems"] else "; no role problems"))
-        for r, what in (("hook", "hook placement not checked"), ("caption", "caption placement not checked"),
-                        ("face", "faces not checked (under a band, covered, eyes): inspect the stills")):
+        seen = (res.get("eyes") or {}).get("faces")
+        face_what = ("faces not checked under a band or covered (eyes: by Apple Vision, below): inspect the stills" if seen
+                     else "faces not checked (under a band, covered, eyes): inspect the stills")
+        for r, what in (("hook", "hook placement not checked"), ("caption", "caption placement not checked"), ("face", face_what)):
             if not roles.get(r):
                 lines.append(f"  NOT CHECKED: 0 {r}s registered: {what}")
+    eyes = res.get("eyes")
+    if eyes and eyes.get("checked"):
+        lines.append(f"  eyes: Apple Vision found a face in {eyes['faces']} of {eyes['samples']} frames sampled every {eyes['every']:g} s"
+                     + ("" if eyes["faces"] else "; NOT CHECKED: no face it could see (a drawn face, or none)"))
+    elif eyes:
+        lines.append(f"  NOT CHECKED: the speaker's eyes by Apple Vision: {eyes['note']}")
     lines.append("  NOT CHECKED: anything the page does not register, boxes over each other (except on faces), readability:")
     lines.append("    look at --stills DIR --at <seconds> --safe before calling this clean")
     return lines
 
 
-async def check(pw, c, app, v):
+async def eye_frames(pw, c, app, v, every, tmp):
+    """Clean frames (no ?safe guides) every `every` seconds as PNGs in tmp: [(frame index, path)]."""
+    b, pg = await open_page(pw, c, app, v)
+    n = await pg.evaluate("fps => typeof NFRAMES === 'number' ? NFRAMES : Math.round(DUR * fps)", c["fps"])
+    out = []
+    for i in range(0, n, max(1, int(round(every * c["fps"])))):
+        await draw(pg, c, i / c["fps"])
+        p = os.path.join(tmp, f"{app}-{v}-{i:06d}.png")
+        open(p, "wb").write(await png(pg, c))
+        out.append((i, p))
+    await close(b)
+    return out
+
+
+async def check(pw, c, app, v, eyes_every=0.5):
     b, pg = await open_page(pw, c, app, v, True)
     res = await pg.evaluate("""fps => { const out = {}; const n = typeof NFRAMES === "number" ? NFRAMES : Math.round(DUR * fps);
       const items = []; let hasItems = false;
@@ -298,6 +352,33 @@ async def check(pw, c, app, v):
                 if px > o["px"]:
                     o["at"], o["px"], o["label"] = text, px, label
         res.update(roles={r: len(ls) for r, ls in roles.items()}, labels=len(labels), problems=problems)
+        if eyes_every:
+            vision = _vision()
+            res["eyes"] = {"checked": False, "note": "vision.py is not beside export.py nor in the installed skill"}
+            if vision:
+                import tempfile
+                with tempfile.TemporaryDirectory() as tmp:
+                    shots = await eye_frames(pw, c, app, v, eyes_every, tmp)
+                    found, why = vision.landmarks([p for _, p in shots])
+                    if found is None:
+                        res["eyes"]["note"] = why
+                    else:
+                        faces = []
+                        for _, p in shots:
+                            from PIL import Image
+                            with Image.open(p) as shot:
+                                w, h = shot.size
+                            faces.append(vision.scale_faces(found.get(p, []), 1080.0 / w, 1920.0 / h))
+                        res["eyes"] = {"checked": True, "faces": sum(1 for f in faces if f), "samples": len(shots), "every": eyes_every}
+                        times = [i / c["fps"] for i, _ in shots]
+                        for k, key, text, px, label in eye_problems(times, faces, [frames[i] for i, _ in shots]):
+                            t = times[k]
+                            o = problems.setdefault(key, {"first": t, "last": t, "n": 0, "at": text, "px": px, "label": label, "spans": {}})
+                            span = o["spans"].setdefault(label, [t, t, 0])
+                            span[1], span[2] = t, span[2] + 1
+                            o["last"], o["n"] = t, o["n"] + 1
+                            if px > o["px"]:
+                                o["at"], o["px"], o["label"] = text, px, label
     print("\n".join(check_report(app, v, res)), flush=True)
 
 
@@ -586,6 +667,7 @@ async def main():
     ap.add_argument("--no-review", action="store_true", help="skip auto-generating <out>/review.png after export")
     ap.add_argument("--issues", help="with --review: build review.png from this verified issues.json (without it the sheet is a raw scan, marked NEEDS REVIEW)")
     ap.add_argument("--render-as-is", metavar="OUT.mp4", help="no per-app export: render the page as it is (no ?app=) to this one .mp4, for audit.py")
+    ap.add_argument("--eyes-every", type=float, default=0.5, help="with --check: seconds between the frames Apple Vision reads for the speaker's eyes (0: skip)")
     ap.add_argument("--job", nargs=2, help=argparse.SUPPRESS)
     a = ap.parse_args()
     assert not (a.render_as_is and (a.check or a.boxes or a.stills or a.post or a.review or a.diff)), \
@@ -658,8 +740,8 @@ async def main():
     srv = serve(c)
     try:
         if exporting:
-            assert "all" not in apps, "exports are per app; 'all' is for --check, --boxes, and --stills"
-            check_post(c, apps, vs)
+            posting = [x for x in apps if x != "all"]   # "all" is one audit file of the tightest layout, never posted
+            check_post(c, posting, vs)
             cfg = os.path.abspath(a.config or os.path.join(HERE, "app-export.json"))
             failed = []
             for app in apps:
@@ -668,15 +750,21 @@ async def main():
                     if await p.wait() != 0:
                         failed.append(f"{app} {v}")
             assert not failed, f"these exports failed: {failed}"
-            write_post(c, apps, vs)
-            caption_report(c, apps, vs)
+            for v in (for_app(c, "all", vs) if "all" in apps else []):
+                mp4 = os.path.join(*target(c, "all", v)) + ".mp4"
+                print(f"all {v}: one file of the tightest layout for audit.py (Mode A), not a build to post: "
+                      f"python3 {os.path.join(HERE, 'audit.py')} {mp4} --out <name>-safe-review --every 0.5 --save-stills", flush=True)
+            if not posting:
+                return
+            write_post(c, posting, vs)
+            caption_report(c, posting, vs)
             if not a.no_review:
                 try_generate_review(c, strict=False)
             return
         async with async_playwright() as pw:
             for app in apps:
                 job = (
-                    (lambda v: check(pw, c, app, v)) if a.check
+                    (lambda v: check(pw, c, app, v, a.eyes_every)) if a.check
                     else (lambda v: boxes(pw, c, app, v, a.boxes)) if a.boxes
                     else (lambda v: stills(pw, c, app, v, a.stills, a.safe, a.at))
                 )
