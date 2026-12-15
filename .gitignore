@@ -4,3 +4,4 @@ __pycache__/
 *-safe-review/
 *-safe-export/
 tests/fixture/out/
+docs/demo/out/

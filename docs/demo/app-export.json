@@ -1,0 +1,14 @@
+{
+  "name": "demo",
+  "root": "../..",
+  "page": "docs/demo/index.html",
+  "out": "docs/demo/out",
+  "port": 8898,
+  "fps": 30,
+  "canvas": "#c",
+  "apps": ["instagram", "tiktok", "youtube"],
+  "variants": {
+    "main": { "query": "" },
+    "broken": { "query": "broken" }
+  }
+}

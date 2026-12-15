@@ -98,7 +98,7 @@ scripts/export.py           exports a canvas page once per app
 scripts/safe_area.js        drop-in helper for canvas pages
 scripts/verify_exports.py   measures finished exports
 scripts/band_sheet.py       contact sheet of the danger bands
-docs/                       example audit & export review screenshots
+docs/                       example audit & export review screenshots, made from docs/demo/ (a synthetic page)
 evals/evals.json            test prompts for the skill
 tests/                      unit and page tests on a synthetic canvas page
 ```

@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>app-safe-export demo page</title>
+<style>html, body { margin: 0; background: #0b0f17; } canvas { display: block; height: 100vh; width: auto; }</style>
+</head>
+<body>
+<canvas id="c" width="1080" height="1920"></canvas>
+<script src="../../scripts/safe_area.js"></script>
+<script>
+// A synthetic 4-second page drawn entirely in code, used to make the screenshots in docs/. A plain placeholder presenter
+// (no likeness), a hook, a badge and word-by-word captions, laid out from SAFE and ZONES for each ?app=.
+// ?broken lays the same elements out the way a page often starts: hook under the top bar, badge under the button
+// column, captions under the bottom UI. See references/page-contract.md.
+const DUR = 4, ctx = document.getElementById("c").getContext("2d");
+const BROKEN = new URLSearchParams(location.search).has("broken");
+const WORDS = ["Fit", "every", "app's", "screen", "without", "losing", "a", "word"];
+function round(x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); }
+function frame(t) {
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1;
+  const g = ctx.createLinearGradient(0, 0, 0, 1920);
+  g.addColorStop(0, "#1b2a44"); g.addColorStop(1, "#0b0f17");
+  ctx.fillStyle = g; ctx.fillRect(0, 0, 1080, 1920);
+  ctx.strokeStyle = "rgba(255,255,255,0.05)"; ctx.lineWidth = 2;
+  for (let x = 0; x <= 1080; x += 90) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 1920); ctx.stroke(); }
+  for (let y = 0; y <= 1920; y += 90) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(1080, y); ctx.stroke(); }
+
+  // placeholder presenter: a plain shape with two dots for eyes, near the eyeline
+  const cx = 540, eye = ZONES.eyeline, bob = 6 * Math.sin(t * 2.2);
+  ctx.fillStyle = "#64748b"; round(cx - 230, eye + 200 + bob, 460, 500, 200); ctx.fill();
+  ctx.fillStyle = "#cbd5e1"; ctx.beginPath(); ctx.ellipse(cx, eye + 20 + bob, 150, 185, 0, 0, 7); ctx.fill();
+  ctx.fillStyle = "#1e293b"; ctx.beginPath(); ctx.arc(cx - 55, eye + bob, 14, 0, 7); ctx.arc(cx + 55, eye + bob, 14, 0, 7); ctx.fill();
+  mark(ctx, cx - 150, eye - 165 + bob, cx + 150, eye + 205 + bob, "presenter face", { role: "face", eyes: [eye - 30 + bob, eye + 30 + bob] });
+
+  // hook: two lines anchored to the hook zone
+  const hookY = BROKEN ? 120 : ZONES.hook[1] + 70, hx = BROKEN ? 540 : (ZONES.hook[0] + ZONES.hook[2]) / 2;
+  ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.font = "900 78px sans-serif";
+  ctx.fillStyle = "#ffffff"; ctx.fillText("YOUR HOOK", hx, hookY); markText(ctx, "YOUR HOOK", hx, hookY, 78, "center", { role: "hook" });
+  ctx.fillStyle = "#facc15"; ctx.fillText("GOES HERE", hx, hookY + 92); markText(ctx, "GOES HERE", hx, hookY + 92, 78, "center", { role: "hook" });
+
+  // badge: a small card at the right edge of the safe area (or under the button column when broken)
+  const bx = BROKEN ? 950 : SAFE.col - 210, by = BROKEN ? 1040 : ZONES.hook[3] + 40;
+  ctx.fillStyle = "#0f172a"; round(bx, by, 190, 90, 18); ctx.fill();
+  ctx.strokeStyle = "#38bdf8"; ctx.lineWidth = 4; round(bx, by, 190, 90, 18); ctx.stroke();
+  ctx.fillStyle = "#e2e8f0"; ctx.font = "800 40px sans-serif"; ctx.fillText("3 APPS", bx + 95, by + 46);
+  mark(ctx, bx, by, bx + 190, by + 90, "badge");
+
+  // captions: two words at a time, word-by-word, in the caption zone
+  const i = Math.min(WORDS.length - 2, Math.floor(t / DUR * (WORDS.length - 1)));
+  const line = WORDS[i] + " " + WORDS[i + 1], capY = BROKEN ? 1620 : (ZONES.captions[1] + ZONES.captions[3]) / 2;
+  ctx.font = "800 64px sans-serif"; const w = ctx.measureText(line).width + 56;
+  ctx.fillStyle = "rgba(15,23,42,0.85)"; round(540 - w / 2, capY - 50, w, 100, 24); ctx.fill();
+  ctx.fillStyle = "#ffffff"; ctx.fillText(line, 540, capY + 2); markText(ctx, line, 540, capY + 2, 64, "center", { role: "caption" });
+  safeView(ctx);
+}
+frame(0);
+</script>
+</body>
+</html>
