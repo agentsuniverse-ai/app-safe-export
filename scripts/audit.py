@@ -14,6 +14,8 @@ Everything it finds is a RAW HIT, not a verdict: a platform with hits is "NEEDS 
 edges: the camera picture, such as a hand, a microphone or the room, or soft/upscaled text) or "face" (a face OpenCV found
 under a band, when OpenCV is installed). Every hit is listed, whatever its label: open each one.
 Only a verified issues.json, written after looking at every hit, carries PASS, WARN or FAIL (see SKILL.md).
+Each sampled frame is also kept at full size in a temporary folder while the scan runs (about 2 MB a frame, at most
+120 frames), to judge every hit on the full picture; the folder is removed at the end.
 """
 import argparse
 import glob

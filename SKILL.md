@@ -119,7 +119,7 @@ Pick the pipeline that matches the source:
    python3 <skill>/scripts/audit.py <name>-safe-export/tiktok/<name>-tiktok.mp4 --apps tiktok --out <tmp>
    python3 <skill>/scripts/audit.py <name>-safe-export/youtube/<name>-youtube.mp4 --apps youtube --out <tmp>
    ```
-   Confirm identical frame counts (`round(DUR * fps)`) across all 3 platforms and measured loudness/true peak, and that `verify_exports.py` shows a caption for every file (no `caption MISSING`, and each `caption CHECK` handled). Open every hit (`graphic`, `face` and `soft` alike; open a `soft` hit at each time in its span); write the real ones into `<tmp>/verified-issues.json`. If any real issue remains, fix and re-render before finishing.
+   Confirm identical frame counts (`round(DUR * fps)`) across all 3 platforms and measured loudness/true peak, and that `verify_exports.py --config app-export.json` shows a caption for every file (no `caption MISSING` or `caption CLASH`, and each `caption CHECK` handled; an app whose `post.caption` is `null` shows `none on purpose` and gets no draft). Open every hit (`graphic`, `face` and `soft` alike; open a `soft` hit at each time in its span); write the real ones into `<tmp>/verified-issues.json`. If any real issue remains, fix and re-render before finishing.
 6. **Generate ONE final `review.png` and inspect it visually:**
    ```bash
    python3 <skill>/scripts/review_png.py --mode export \
@@ -144,7 +144,7 @@ Every export ends with one caption file per app folder, the exact text to paste 
   - Plain UTF-8 text only: no labels, no quotes, no "draft" marker inside the file (it would be pasted). If the user has shared earlier captions, match their voice.
 - **Where a draft goes:** with no `post.caption` in `app-export.json` (and in B2/B3), write it straight to the app folder's caption path; re-exports leave it alone. When `post.caption` is a map by app, `export.py` needs an entry for every exported app: write the draft into the project (for example beside the supplied one) and add its path to the map, so it is copied like the others.
 - **Mark drafts** in `review-report.md` and in your reply as drafts for the user to edit before posting.
-- **Check** with `verify_exports.py`, which warns past the working limits in `scripts/profiles.json` (`captions`): about 2,200 characters and 5 hashtags on Instagram and TikTok, a 100-character title and 5,000-character description on YouTube, where more than 15 hashtags get all of them ignored. These are conservative working numbers set December 2026, not guarantees; the apps change them, so re-check before relying on them.
+- **Check** with `verify_exports.py`, which warns past the working limits in `scripts/profiles.json` (`captions`): about 2,200 characters and 5 hashtags on Instagram and TikTok, a 100-character title and 5,000-character description on YouTube, and 15 hashtags there (YouTube's help says it ignores every hashtag past 60; 15 is a conservative working limit, not the rule). These are conservative working numbers set December 2026, not guarantees; the apps change them, so re-check before relying on them.
 
 ---
 

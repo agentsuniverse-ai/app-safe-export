@@ -12,7 +12,7 @@
     "all": "All Platforms"
   },
   "captions": {
-    "_note": "Working caption limits for normal posts, set December 2026 and kept on the low side: re-check each app's help pages before relying on them. verify_exports.py warns past them; drafts stay well under. instagram first_line_chars: about how much shows before 'more'. youtube: the file's first line is the title, the rest the description; past 15 hashtags YouTube ignores them all.",
+    "_note": "Working caption limits for normal posts, set December 2026 and kept on the low side: re-check each app's help pages before relying on them. verify_exports.py warns past them; drafts stay well under. instagram first_line_chars: about how much shows before 'more'. youtube: the file's first line is the title, the rest the description; YouTube's help says it ignores every hashtag on a video with more than 60, so 15 is only a conservative working limit.",
     "instagram": { "max_chars": 2200, "max_hashtags": 5, "first_line_chars": 125 },
     "tiktok": { "max_chars": 2200, "max_hashtags": 5 },
     "youtube": { "title_max_chars": 100, "description_max_chars": 5000, "max_hashtags": 15 }
