@@ -13,6 +13,7 @@ Copy this file next to the project's page together with an app-export.json (see 
   python3 export.py --diff DIR_A DIR_B [--ignore LABEL ...]                 compare two --boxes dumps
   python3 export.py --post [app] [variant]       no render: copy configured post files (caption, DM) beside exported videos
   python3 export.py --review [--issues FILE]     no render: build <out>/review.png from existing instagram/tiktok/youtube exports
+  python3 export.py --render-as-is OUT.mp4 [variant]   one video of the page as it is (no ?app=, no per-app layout), for audit.py
 
 Optional config settings:
   "post": {"caption": ..., "dm": ...}  optional caption and DM files placed beside exported videos (null omits one)
@@ -20,7 +21,9 @@ Optional config settings:
   "flat": true                         put videos and variant post files directly in <out>/<app>/ (variant "main" drops suffix)
   "strip_metadata": true               drop container metadata, chapters, and version tags in the same ffmpeg pass
 
-"all" is the combined-tightest layout; it can be checked, dumped, and stilled but is not exported.
+"all" is the combined-tightest layout; it can be checked, dumped, and stilled but is not exported per app.
+--render-as-is opens the page with no ?app= (what a browser shows; "all" on a page that loads safe_area.js) and writes one
+.mp4 with the variant's audio, so audit.py can show what the current layout gets wrong before anything is changed.
 
 How it works: headless Chrome opens <page>?<variant query>&app=<app>, stops the page's animation clock, draws each frame
 at its exact timestamp once every video has finished seeking, and pipes PNG frames to ffmpeg. Requires `playwright`,
@@ -118,7 +121,7 @@ def serve(c):
 
 
 def url(c, app, v, safe):
-    q = [x for x in [c["variants"][v].get("query", ""), "" if app == "all" else f"app={app}", "safe" if safe else "", f"fresh={int(time.time())}"] if x]
+    q = [x for x in [c["variants"][v].get("query", ""), "" if app in ("all", None) else f"app={app}", "safe" if safe else "", f"fresh={int(time.time())}"] if x]
     return f"http://127.0.0.1:{c['port']}/{c['page']}?" + "&".join(q)
 
 
@@ -131,7 +134,10 @@ async def open_page(pw, c, app, v, safe=False):
     if not ready:   # a page that sets __EXPORT_READY: also await its window.ready promise
         await pg.evaluate(READY_AWAIT)
     got = await pg.evaluate("() => typeof APP === 'string' ? APP : null")
-    assert got == app, f"the page says its app is {got!r}, not {app!r}"
+    if app is None:   # --render-as-is: whatever the page does with no ?app=
+        print(f"as is: the page's APP is {got!r}" if got else "as is: the page sets no APP (no safe_area.js)", flush=True)
+    else:
+        assert got == app, f"the page says its app is {got!r}, not {app!r}"
     await pg.evaluate(c["hooks"].get("setup", SETUP))
     await pg.wait_for_timeout(300)
     return b, pg
@@ -470,7 +476,12 @@ STRIP = ["-map_metadata", "-1", "-map_chapters", "-1", "-fflags", "+bitexact", "
 async def export(pw, c, app, v):
     folder, stem = target(c, app, v)
     os.makedirs(folder, exist_ok=True)
-    out = os.path.join(folder, stem + ".mp4")
+    await render(pw, c, app, v, os.path.join(folder, stem + ".mp4"))
+
+
+async def render(pw, c, app, v, out):
+    """Capture every frame of the page for app (None: as is, no ?app=) and variant v into the .mp4 at out."""
+    label = app or "as-is"
     tmp = out + ".part.mp4"
     audio = c["variants"][v].get("audio")
     audio = os.path.join(c["_root"], audio) if audio else None
@@ -494,12 +505,12 @@ async def export(pw, c, app, v):
         await draw(pg, c, i / fps)
         ff.stdin.write(await png(pg, c))
         if i and i % 300 == 0:
-            print(f"{app} {v}: frame {i} of {n}, {time.time() - t0:.0f} s", flush=True)
+            print(f"{label} {v}: frame {i} of {n}, {time.time() - t0:.0f} s", flush=True)
     ff.stdin.close()
     code = await asyncio.get_event_loop().run_in_executor(None, ff.wait)
-    assert code == 0, f"ffmpeg failed on {app} {v}"
+    assert code == 0, f"ffmpeg failed on {label} {v}"
     os.replace(tmp, out)
-    print(f"{app} {v}: done, {n} frames, {time.time() - t0:.0f} s -> {out}", flush=True)
+    print(f"{label} {v}: done, {n} frames, {time.time() - t0:.0f} s -> {out}", flush=True)
     await close(b)
 
 
@@ -519,6 +530,7 @@ async def main():
     ap.add_argument("--review", action="store_true", help="no render: generate <out>/review.png from existing platform exports")
     ap.add_argument("--no-review", action="store_true", help="skip auto-generating <out>/review.png after export")
     ap.add_argument("--issues", help="with --review: build review.png from this verified issues.json (without it the sheet is a raw scan, marked NEEDS REVIEW)")
+    ap.add_argument("--render-as-is", metavar="OUT.mp4", help="no per-app export: render the page as it is (no ?app=) to this one .mp4, for audit.py")
     ap.add_argument("--job", nargs=2, help=argparse.SUPPRESS)
     a = ap.parse_args()
 
@@ -555,6 +567,24 @@ async def main():
         return
 
     from playwright.async_api import async_playwright
+
+    if a.render_as_is:
+        assert not [x for x in a.names if x in known_apps], "--render-as-is renders the page with no ?app=; name a variant, not an app"
+        v = vs[0] if len(vs) == 1 else ("main" if "main" in vs else vs[0])
+        if len(vs) > 1:
+            print(f"--render-as-is: rendering variant {v!r} (name one of {vs} to pick another)", flush=True)
+        out = os.path.abspath(a.render_as_is)
+        assert out.lower().endswith((".mp4", ".mov")), "--render-as-is takes an output path ending in .mp4"
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        srv = serve(c)
+        try:
+            async with async_playwright() as pw:
+                await render(pw, c, None, v, out)
+        finally:
+            if srv:
+                srv.terminate()
+        print(f"next: python3 {os.path.join(HERE, 'audit.py')} {out} --out <name>-safe-review --every 0.5 --save-stills", flush=True)
+        return
 
     exporting = not (a.check or a.boxes or a.stills)
     if a.job:
