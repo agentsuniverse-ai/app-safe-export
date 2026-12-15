@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>app-safe-export test page</title>
+<style>html, body { margin: 0; background: #111; } canvas { display: block; }</style>
+</head>
+<body>
+<canvas id="c" width="1080" height="1920"></canvas>
+<script src="../../scripts/safe_area.js"></script>
+<script>
+// A synthetic 1-second page for tests/test_checks.py. Everything is drawn in code and laid out wrong on purpose:
+// the title sits far below the hook zone, a badge sits on the face's eyes, and a logo sits under the button column.
+// ?roles=0 registers the same boxes without roles, as a page written before roles existed would.
+const DUR = 1, ctx = document.getElementById("c").getContext("2d");
+const ROLES = new URLSearchParams(location.search).get("roles") !== "0";
+const role = (r, extra) => (ROLES ? { role: r, ...(extra || {}) } : false);
+function frame(t) {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  const g = ctx.createLinearGradient(0, 0, 0, 1920);
+  g.addColorStop(0, "#1d2b3a"); g.addColorStop(1, "#0b1016");
+  ctx.fillStyle = g; ctx.fillRect(0, 0, 1080, 1920);
+  // a face: an oval with two eyes, registered with its eye band
+  ctx.fillStyle = "#c98f6b"; ctx.beginPath(); ctx.ellipse(540, 730, 160, 200, 0, 0, 7); ctx.fill();
+  ctx.fillStyle = "#222"; ctx.beginPath(); ctx.arc(480, 700, 16, 0, 7); ctx.arc(600, 700, 16, 0, 7); ctx.fill();
+  mark(ctx, 380, 530, 700, 930, "face", role("face", { eyes: [670, 730] }));
+  // a badge over the eyes
+  ctx.fillStyle = "#ffd400"; ctx.fillRect(560, 670, 200, 60);
+  mark(ctx, 560, 670, 760, 730, "badge");
+  // the title, far below the hook zone
+  ctx.fillStyle = "#fff"; ctx.font = "bold 72px sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillText("BIG TITLE", 540, 1060); markText(ctx, "BIG TITLE", 540, 1060, 72, "center", role("hook"));
+  // a caption inside every app's caption zone
+  ctx.font = "bold 44px sans-serif"; ctx.fillText("a caption line", 540, 1330); markText(ctx, "a caption line", 540, 1330, 44, "center", role("caption"));
+  // a logo under the button column
+  ctx.fillStyle = "#ff3b30"; ctx.fillRect(960, 1000 + 20 * t, 90, 90);
+  mark(ctx, 960, 1000 + 20 * t, 1050, 1090 + 20 * t, "logo");
+  safeView(ctx);
+}
+frame(0);
+</script>
+</body>
+</html>

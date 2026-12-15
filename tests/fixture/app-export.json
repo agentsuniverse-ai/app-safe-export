@@ -1,0 +1,14 @@
+{
+  "name": "fixture",
+  "root": "../..",
+  "page": "tests/fixture/index.html",
+  "out": "tests/fixture/out",
+  "port": 8899,
+  "fps": 30,
+  "canvas": "#c",
+  "apps": ["instagram", "tiktok", "youtube"],
+  "variants": {
+    "main": { "query": "" },
+    "noroles": { "query": "roles=0" }
+  }
+}
