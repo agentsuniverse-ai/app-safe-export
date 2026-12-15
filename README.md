@@ -10,7 +10,9 @@ Instagram Reels, TikTok and YouTube Shorts each draw their own buttons and text 
 |---|---|
 | A finished video (`.mp4`, `.mov`, `.webm`) | **An audit.** `review.png` (all three apps side by side) and `review-report.md`, with every covered element, its timestamps, the apps it affects and the pixel fix. Text burned into a finished video can't be moved, so this mode only reports. |
 | Clean footage plus a `.srt` or `.ass` subtitle file | **Three exports.** Captions (and an optional hook line) burned in at each app's safe spot, written to `instagram/`, `tiktok/` and `youtube/`. |
-| An HTML canvas page, or Remotion / React / Python video code | **Three exports.** The layout adapts to each app's profile, is rendered per app and is checked on the actual MP4s. |
+| An HTML canvas page, or Remotion / React / Python video code | **Three exports.** The layout adapts to each app's profile, is rendered per app and is checked on the actual MP4s. A canvas page can also be rendered as it is to one `.mp4`, to audit before changing anything. |
+
+The scripts flag; they don't judge. A scan on its own says **NEEDS REVIEW** with each raw hit labelled text/graphic, likely camera picture, or face, and the page check lists what it could **not** check. PASS or FAIL comes only after every hit has been looked at.
 
 ## Install
 
@@ -42,6 +44,7 @@ Or copy the folder to `.claude/skills/app-safe-export/` inside a single project.
 - Python 3.9 or newer
 - `ffmpeg` and `ffprobe` on your PATH (any build; no libass needed)
 - `pip install -r requirements.txt`
+- Optional: `pip install opencv-python-headless` adds a face pass to the audit (faces under the apps' buttons and bars). Without it the audit says faces were not checked.
 
 Exporting an HTML canvas page also needs Playwright and Google Chrome itself. Playwright's bundled Chromium won't do.
 
@@ -64,7 +67,12 @@ python3 scripts/render_subtitled.py --video clean.mp4 --subtitles subs.srt \
 
 # Measure finished exports (frame counts, loudness, true peak)
 python3 scripts/verify_exports.py ./clip-safe-export --json
+
+# A canvas page as it is now, as one video to audit (see page-contract.md for app-export.json)
+python3 scripts/export.py --config app-export.json --render-as-is before.mp4
 ```
+
+Run the tests with `python3 -m unittest discover -s tests` (the page tests need Playwright and Chrome, and are skipped without them).
 
 How to set up a canvas page and its `app-export.json` is in [`references/page-contract.md`](references/page-contract.md).
 
@@ -92,6 +100,7 @@ scripts/verify_exports.py   measures finished exports
 scripts/band_sheet.py       contact sheet of the danger bands
 docs/                       example audit & export review screenshots
 evals/evals.json            test prompts for the skill
+tests/                      unit and page tests on a synthetic canvas page
 ```
 
 ## License

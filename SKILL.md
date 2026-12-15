@@ -9,7 +9,9 @@ Instagram Reels, TikTok, and YouTube Shorts each draw different UI overlays over
 
 Read `references/safe-areas.md` before quoting any pixel figures. All working coordinates live in `scripts/profiles.json` on a `1080 × 1920` canvas.
 
-**Requirements:** Python 3.9+ with `Pillow` and `numpy`, and `ffmpeg` + `ffprobe` on the PATH. Mode B1 (canvas pages) also needs `playwright` and Google Chrome installed. If one is missing, tell the user what to install (`pip install -r requirements.txt`) before running anything.
+**Requirements:** Python 3.9+ with `Pillow` and `numpy`, and `ffmpeg` + `ffprobe` on the PATH. Mode B1 (canvas pages) also needs `playwright` and Google Chrome installed. If one is missing, tell the user what to install (`pip install -r requirements.txt`) before running anything. OpenCV (`opencv-python-headless`) is optional: with it, `audit.py` also looks for faces under the apps' UI; without it, it says faces were not checked.
+
+**No script gives a verdict.** `audit.py` and a `review.png` built without `--issues` show raw hits marked **NEEDS REVIEW**; `export.py --check` ends with what it could **NOT CHECK**. PASS, WARN and FAIL come only from an `issues.json` you write after looking at every hit and still.
 
 ## Honest Uncertainty & Paid Ads Check (Always Apply)
 
@@ -38,7 +40,7 @@ When you only have a rendered video, audit it thoroughly across Instagram Reels,
 python3 <skill>/scripts/audit.py path/to/video.mp4 \
   --out <name>-safe-review --every 0.5 --save-stills
 ```
-This probes resolution, 9:16 aspect ratio, frame count, and audio loudness (`LUFS` / `dBFS`), detects crisp text/graphic intrusions into each platform's danger bands, and writes `audit.json` plus unobstructed `inspect-frames.png`.
+This probes resolution, 9:16 aspect ratio, frame count, and audio loudness (`LUFS` / `dBFS`), detects crisp text/graphic intrusions into each platform's danger bands, and writes `audit.json` plus unobstructed `inspect-frames.png`. Every hit is raw (status `NEEDS REVIEW`, never FAIL) and has a `kind`: `graphic` (crisp edges: text, cards, box strokes; check these first), `camera` (soft edges: a hand, a microphone, the room; likely camera picture, still listed) or `face` (OpenCV found a face under the apps' UI; it misses drawn or turned faces and can be wrong).
 
 ### 2. Visually inspect every zone
 Open `inspect-frames.png` (and additional timestamps if needed) with your vision tool and verify what automated scanning alone cannot judge:
@@ -50,7 +52,7 @@ Open `inspect-frames.png` (and additional timestamps if needed) with your vision
 - **Image / Graphic Zones:** Are charts, screenshots, badges, and callouts readable and inside `imageTop` / `imageMid`?
 
 ### 3. Write verified `issues.json` and `review-report.md`
-Merge automated hits with your visual findings into `<name>-safe-review/issues.json` (schema below), dropping false positives and adding semantic issues (misplaced hooks, eyeline obstructions, tiny unreadable labels, wrong aspect ratio). Write `<name>-safe-review/review-report.md` listing every problem with timestamps, affected platforms, and exact pixel fixes.
+Merge automated hits with your visual findings into `<name>-safe-review/issues.json` (schema below), with `"reviewer": "agent"`, dropping false positives (open each `camera` hit's frame before dropping it) and adding semantic issues (misplaced hooks, eyeline obstructions, tiny unreadable labels, wrong aspect ratio). Write `<name>-safe-review/review-report.md` listing every problem with timestamps, affected platforms, and exact pixel fixes.
 
 ### 4. Generate ONE final `review.png` and inspect it
 ```bash
@@ -83,13 +85,17 @@ Pick the pipeline that matches the source:
 
 ### Standard Mode B Workflow
 
-1. **Audit before editing:** Inspect the current layout (`audit.py` on an existing render, or `export.py --check` + `--stills --safe` on a canvas page) so you know every element crossing a danger band.
+1. **Audit before editing:** Inspect the current layout (`audit.py` on an existing render, or `export.py --check` + `--stills --safe` on a canvas page) so you know every element crossing a danger band. To show the user the current layout as one video, render the canvas page as it is and audit that file:
+   ```bash
+   python3 <skill>/scripts/export.py --config app-export.json --render-as-is <tmp>/before.mp4
+   python3 <skill>/scripts/audit.py <tmp>/before.mp4 --out <name>-safe-review --every 0.5 --save-stills
+   ```
 2. **Create a backup / restore point:** Back up source files and any pre-existing exports before modifying them.
 3. **Adapt layout per platform using `scripts/profiles.json`:**
    - Start from `all` (tightest edges), then let each platform reclaim its available space.
    - Anchor hooks inside `zones.hook`, captions inside `zones.captions`, and eyeline near `y = 700`.
    - Re-anchor, wrap, or narrow cards instead of uniformly shrinking scenes; keep edit timing and audio untouched.
-   - For B1 canvas pages, verify `--boxes` diff on `all`, run `export.py --check` on every frame/app/variant, and visually check `--stills --safe` for element-on-element overlaps before exporting.
+   - For B1 canvas pages, register the hook, captions and every face with a role (`mark(..., { role: "hook" | "caption" | "face" })`, `references/page-contract.md` §4) so `--check` checks where they sit, not only the bands. Verify `--boxes` diff on `all`, run `export.py --check` on every frame/app/variant, read its `NOT CHECKED` lines (for example `0 faces registered`), and visually check `--stills --safe` for what it lists there and for element-on-element overlaps before exporting.
 4. **Render all 3 platforms into ONE clean output directory:**
    ```text
    <name>-safe-export/
@@ -109,7 +115,7 @@ Pick the pipeline that matches the source:
    python3 <skill>/scripts/audit.py <name>-safe-export/tiktok/<name>-tiktok.mp4 --apps tiktok --out <tmp>
    python3 <skill>/scripts/audit.py <name>-safe-export/youtube/<name>-youtube.mp4 --apps youtube --out <tmp>
    ```
-   Confirm identical frame counts (`round(DUR * fps)`) across all 3 platforms, measured loudness/true peak, and zero danger-band intrusions. If any issue remains, fix and re-render before finishing.
+   Confirm identical frame counts (`round(DUR * fps)`) across all 3 platforms and measured loudness/true peak. Open every `graphic` and `face` hit and a sample of `camera` hits; write the real ones into `<tmp>/verified-issues.json`. If any real issue remains, fix and re-render before finishing.
 6. **Generate ONE final `review.png` and inspect it visually:**
    ```bash
    python3 <skill>/scripts/review_png.py --mode export \
@@ -120,7 +126,7 @@ Pick the pipeline that matches the source:
      --out <name>-safe-export/review.png \
      --title "<name>"
    ```
-   Open `<name>-safe-export/review.png` with your vision tool to confirm every platform column is clean and accurate, write `review-report.md`, remove scratch files, and report measured specs + the uncertainty disclaimer.
+   Open `<name>-safe-export/review.png` with your vision tool to confirm every platform column is clean and accurate, write `review-report.md`, remove scratch files, and report measured specs + the uncertainty disclaimer. The sheet `export.py` builds by itself after an export is the raw scan (`NEEDS REVIEW`); rebuild it from the verified list (the command above, or `export.py --review --issues <tmp>/verified-issues.json`).
 
 ---
 
@@ -157,14 +163,14 @@ Pick the pipeline that matches the source:
   }
 }
 ```
-Valid `zone` values: `top_danger`, `bottom_danger`, `right_ui_l_zone`, `side_bleed`, `caption_placement`, `hook_placement`, `eyeline`, `image_placement`, `aspect_ratio`, `parity`. `bbox` is `[x0, y0, x1, y1]` on `1080 × 1920` (or `null` for whole-frame issues like `aspect_ratio`).
+Valid `zone` values: `top_danger`, `bottom_danger`, `right_ui_l_zone`, `side_bleed`, `caption_placement`, `hook_placement`, `eyeline`, `image_placement`, `aspect_ratio`, `parity`. `bbox` is `[x0, y0, x1, y1]` on `1080 × 1920` (or `null` for whole-frame issues like `aspect_ratio`). A file with `"reviewer": "agent"` is drawn as a verdict (PASS / WARN / FAIL); audit.py's `audit.json`, or any file with `"verified": false` or `"reviewer": "automated"`, is drawn as raw hits (NEEDS REVIEW).
 
 ---
 
 ## Common Pitfalls to Avoid
 
 - **Exporting one `all` layout for every platform:** Instagram has the tallest top band (`290 px`) while TikTok has the tallest bottom band (`480 px`). Exporting per platform lets TikTok and YouTube reclaim significant vertical space instead of cramming every build into the tightest overlap.
-- **Trusting automated checks without visual inspection:** Box checks cannot spot two elements colliding with each other, captions sitting over a speaker's mouth, or tiny unreadable text. Always inspect stills and `review.png`.
+- **Trusting automated checks without visual inspection:** `--check` sees only registered boxes (a face nobody registered is never checked), and the raw scan cannot tell a caption from a hand for certain. Box checks cannot spot two elements colliding (except over a registered face), captions over a speaker's mouth, or tiny unreadable text. Read the `NOT CHECKED` lines, and always inspect stills and `review.png`.
 - **Using `-shortest` when muxing audio:** `-shortest` can silently drop final video frames. Always pass exact `-t` duration (as `export.py` does) and verify identical frame counts across platforms.
 - **Quoting unmeasured loudness or peak values:** Always measure final MP4s with `verify_exports.py`.
 - **Silently falling back on a misspelled platform name:** Unknown `?app=` values must throw an error so duplicate builds never slip into platform folders.

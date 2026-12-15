@@ -2,3 +2,4 @@ Pillow
 numpy
 # Only for exporting an HTML canvas page (scripts/export.py); also needs Google Chrome installed:
 playwright
+# Optional: opencv-python-headless adds a face pass to audit.py (faces under the apps' bars and buttons)

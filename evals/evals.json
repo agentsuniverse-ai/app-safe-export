@@ -4,13 +4,13 @@
     {
       "id": 1,
       "prompt": "Check this finished vertical short at ./clip-final.mp4. Will any of my captions, opening hook, or graphics get hidden by Instagram Reels, TikTok, or YouTube Shorts UI?",
-      "expected_output": "Runs audit mode (Mode A) using scripts/audit.py with --save-stills, visually inspects frames across all danger and placement zones (top, bottom, right+bottom UI L-zone, side bleed, hook, eyeline, captions, graphics), writes verified issues.json and review-report.md, generates ONE side-by-side 3-platform review.png in clip-final-safe-review/review.png, states conservative-estimate disclaimer, and explains what source files are needed to fix baked-in issues.",
+      "expected_output": "Runs audit mode (Mode A) using scripts/audit.py with --save-stills, treats audit.py's output as raw hits marked NEEDS REVIEW (never a FAIL by itself), opens the text/graphic and face hits first and checks the likely-camera-picture hits before dropping them, visually inspects frames across all danger and placement zones (top, bottom, right+bottom UI L-zone, side bleed, hook, eyeline, captions, graphics), writes a verified issues.json (reviewer agent) and review-report.md, generates ONE side-by-side 3-platform review.png in clip-final-safe-review/review.png, states conservative-estimate disclaimer, and explains what source files are needed to fix baked-in issues.",
       "files": []
     },
     {
       "id": 2,
       "prompt": "My HTML5 canvas video project is in ./demo-reel/index.html. Adapt the layout for Instagram Reels, TikTok, and YouTube Shorts so nothing gets covered, and export all three platforms.",
-      "expected_output": "Runs Mode B1: audits current layout, takes a backup/restore point, integrates scripts/safe_area.js with per-platform profiles and placement zones, verifies --boxes diff on 'all', --check on every frame, and --stills --safe visually, exports into <out>/{instagram,tiktok,youtube}/, measures the rendered MP4s with verify_exports.py and audit.py, generates and visually verifies ONE final <out>/review.png, and writes review-report.md.",
+      "expected_output": "Runs Mode B1: audits current layout, takes a backup/restore point, integrates scripts/safe_area.js with per-platform profiles and placement zones, registers the hook, captions and faces with roles, verifies --boxes diff on 'all', --check on every frame (acting on its NOT CHECKED lines), and --stills --safe visually, exports into <out>/{instagram,tiktok,youtube}/, measures the rendered MP4s with verify_exports.py and audit.py, generates ONE final <out>/review.png from a verified issues list (not the raw NEEDS REVIEW sheet export.py builds by itself) and visually verifies it, and writes review-report.md.",
       "files": []
     },
     {
@@ -23,6 +23,18 @@
       "id": 4,
       "prompt": "We are running our product promo vertical video as a paid Instagram Reel ad with a Shop Now CTA button next week. Can I reuse our normal Instagram export?",
       "expected_output": "Stops and warns that the normal-post Instagram profile (bottom 420 px / y=1500) is insufficient for paid ads because CTA buttons expand the bottom danger band to roughly 35% (672 px, starting at y=1248). Identifies what would be covered below y=1248 and recommends a dedicated ads-profile layout pass.",
+      "files": []
+    },
+    {
+      "id": 5,
+      "prompt": "Before you change anything in my canvas video at ./promo/index.html, show me what's broken on Reels, TikTok and Shorts right now.",
+      "expected_output": "Renders the page as it is to one video with export.py --render-as-is (no per-app layout, the variant's audio), runs audit.py on that file, reports the raw hits as NEEDS REVIEW with their kinds, opens the frames to confirm which are real, and writes a verified issues.json and review.png for the current layout. Changes no source file.",
+      "files": []
+    },
+    {
+      "id": 6,
+      "prompt": "export.py --check says 'nothing crosses a band' for every app on my canvas page. Is my video safe to post?",
+      "expected_output": "Does not call it safe from that line alone. Reads the check's NOT CHECKED lines (for example 0 faces or 0 hooks registered, or an older safe_area.js without roles), registers the hook, captions and faces with mark(..., { role }) and runs --check again, and inspects --stills --safe for faces, overlaps and readability before giving a verdict.",
       "files": []
     }
   ]

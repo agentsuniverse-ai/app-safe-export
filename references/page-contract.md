@@ -1,6 +1,6 @@
 # Page Contract, Config Schema, and Per-Platform Layout Rules
 
-Contents: 1. Canvas/Web Page Contract · 2. `app-export.json` · 3. Layout Rules · 4. Readable Registration & Limits · 5. Non-Canvas Pipelines
+Contents: 1. Canvas/Web Page Contract · 2. `app-export.json` · 3. Layout Rules · 4. Readable Registration, Roles & Limits · 5. Non-Canvas Pipelines
 
 ## 1. Canvas / Web Page Contract
 
@@ -15,10 +15,11 @@ Contents: 1. Canvas/Web Page Contract · 2. `app-export.json` · 3. Layout Rules
 | `ZONES` | Active placement zones (`safe`, `hook`, `eyeline`, `eyelineBand`, `captions`, `imageTop`, `imageMid`). |
 | `window.SAFE_HITS` | Populated with `?safe`: list of registered element boxes crossing any danger band on the current frame. |
 | `window.SAFE_BOXES` | Populated with `?safe`: list of `[label, x0, y0, x1, y1]` for every registered element on the current frame. |
+| `window.SAFE_ITEMS` | Populated with `?safe`: every registered element as `{label, role, box, eyes, edge}`, read by `export.py --check` for its zone and face checks. |
 | `VD` *(optional)* | Map of `<video>` elements so `export.py` waits for exact seeks before capturing each frame. |
 | `loop` *(optional)* | Page animation loop; `export.py` replaces it with a no-op during frame-by-frame capture. |
 
-Drop `scripts/safe_area.js` near the top of your page script to get `PROFILES`, `PROFILE_ZONES`, `APP`, `SAFE`, `ZONES`, `SAFE_VIEW`, `ZONES_VIEW`, `CAP_Y`, `dT`, `dC`, `mark`, `markText`, and `safeView`. Call `mark(...)` in your drawing helpers and call `safeView(ctx)` at the end of `frame(t)`. Open the page with `?app=tiktok&safe&zones` to inspect danger bands and placement guides live.
+Drop `scripts/safe_area.js` near the top of your page script to get `PROFILES`, `PROFILE_ZONES`, `APP`, `SAFE`, `ZONES`, `SAFE_VIEW`, `ZONES_VIEW`, `CAP_Y`, `dT`, `dC`, `mark`, `markText`, and `safeView`. A page holding an older copy keeps working; copy the current one to get roles. Call `mark(...)` in your drawing helpers and call `safeView(ctx)` at the end of `frame(t)`. Open the page with `?app=tiktok&safe&zones` to inspect danger bands and placement guides live.
 
 **Exact video seeks:** For live playback, `<video>` elements usually play freely. During export, override the page's seek helper in `hooks.setup` so every video pauses and seeks to exact timestamp `ts` — preventing repeated/skipped frames and audio-lip drift.
 
@@ -53,6 +54,7 @@ Place `app-export.json` alongside `export.py`. Paths resolve relative to `root`,
 - `port` *(optional, default `8810`)*: `export.py` serves `root` itself on this port. If another server already holds it, a free port is used instead and printed, so another server's page is never captured. `--port N` overrides it for one run.
 - `use_existing_server` *(optional)*: Set `true` to export from a server you already run on `port` (for example a dev server that compiles the page) instead of serving `root`. Fails if nothing listens there.
 - `hooks` *(optional)*: Custom JS strings (`ready`, `setup`, `settled`) when the defaults in `export.py` do not match the page.
+- **As-is render:** `export.py --config app-export.json --render-as-is OUT.mp4 [variant]` writes one video of the page with no `?app=` (what a browser shows) and the variant's audio, for `audit.py`, so the current layout can be audited before anything changes.
 - `post` *(optional)*: Sidecar caption (`caption`) and DM text (`dm`, plain `.txt` or `.json` with `dmText`) copied beside rendered videos as `<stem>-caption.txt` and `<stem>-bundle-dm.txt`. Each field accepts a path, an app map, or `null` to omit. Variant overrides go under `variants.<v>.post`.
 
 ## 3. Per-Platform Layout Rules
@@ -68,11 +70,22 @@ Place `app-export.json` alongside `export.py`. Paths resolve relative to `root`,
 5. **Preserve timing and audio.** Never alter cut points, scene pacing, or soundtrack timing during a safe-area pass.
 6. **Verify zero baseline drift.** Dump `--boxes` on `all` before and after refactoring and run `export.py --diff before after` to prove the default layout did not shift unexpectedly.
 
-## 4. What to Register (`mark`) & Check Limits
+## 4. What to Register (`mark`), Roles & Check Limits
 
-Register every element a viewer must read or recognize: headlines, captions, numbers, icons, logos, tags, cards, chart bars/labels, and focal graphics. Do not register backgrounds, subtle vignettes, or decorative glows. Pass `edge = true` for a card whose blank outer padding may enter up to `SAFE.colEdge` while its inner text stops before `SAFE.col`.
+Register every element a viewer must read or recognize: headlines, captions, numbers, icons, logos, tags, cards, chart bars/labels, focal graphics, and every face (a speaker, an avatar, a mascot). Do not register backgrounds, subtle vignettes, or decorative glows. Pass `{ edge: true }` (or a plain `true`, as before) for a card whose blank outer padding may enter up to `SAFE.colEdge` while its inner text stops before `SAFE.col`.
 
-**Check limits:** `export.py --check` only inspects registered boxes and cannot detect two elements overlapping each other. Always inspect rendered stills (`--stills`) and the final `review.png`. Transient off-screen slide-ins during motion are expected; list them explicitly in the report.
+Give an element a role and `--check` also checks where it sits, against the active profile's `ZONES` (`scripts/profiles.json`):
+
+| Call | `--check` reports |
+|---|---|
+| `mark(ctx, x0, y0, x1, y1, "Opening title", { role: "hook" })` (or `"title"`) | the box reaching outside `zones.hook` |
+| `markText(ctx, s, x, y, size, "center", { role: "caption" })` | the box reaching outside `zones.captions` |
+| `mark(ctx, x0, y0, x1, y1, "host", { role: "face", eyes: [ey0, ey1] })` | the face under a band; any other registered box over the face; any box over its eye area (`eyes`: `[y0, y1]` across the face, or `[x0, y0, x1, y1]`) |
+| no role, or `{ role: "graphic" }` | the band check only, as before |
+
+An unknown role throws, like an unknown `?app=`. Band lines print as before; role findings follow under `roles`, then a `registered:` count per role.
+
+**Check limits:** `export.py --check` only inspects registered boxes. It ends with `NOT CHECKED` lines: any role with nothing registered (`0 faces registered: faces not checked`), a page whose `safe_area.js` predates roles, and what no box check sees (unregistered elements, boxes over each other except over a face, readability). Treat those as open until you have looked at the stills (`--stills --safe`) and the final `review.png`. Transient off-screen slide-ins during motion are expected; list them explicitly in the report.
 
 ## 5. Adapting Non-Canvas Pipelines (Remotion / React / Python / FFmpeg)
 
