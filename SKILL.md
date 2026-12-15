@@ -40,7 +40,7 @@ When you only have a rendered video, audit it thoroughly across Instagram Reels,
 python3 <skill>/scripts/audit.py path/to/video.mp4 \
   --out <name>-safe-review --every 0.5 --save-stills
 ```
-This probes resolution, 9:16 aspect ratio, frame count, and audio loudness (`LUFS` / `dBFS`), detects crisp text/graphic intrusions into each platform's danger bands, and writes `audit.json` plus unobstructed `inspect-frames.png`. Every hit is raw (status `NEEDS REVIEW`, never FAIL) and has a `kind`: `graphic` (crisp edges: text, cards, box strokes; check these first), `camera` (soft edges: a hand, a microphone, the room; likely camera picture, still listed) or `face` (OpenCV found a face under the apps' UI; it misses drawn or turned faces and can be wrong).
+This probes resolution, 9:16 aspect ratio, frame count, and audio loudness (`LUFS` / `dBFS`), detects crisp text/graphic intrusions into each platform's danger bands, and writes `audit.json` plus unobstructed `inspect-frames.png`. Every hit is raw (status `NEEDS REVIEW`, never FAIL) and has a `kind`: `graphic` (crisp or two-tone edges: text, cards, box strokes), `soft` (soft edges: the camera picture, such as a hand, a microphone or the room, **or soft/upscaled text**) or `face` (OpenCV found a face under the apps' UI; it misses drawn or turned faces and can be wrong). The kind only orders the list: open every hit, whatever its kind.
 
 ### 2. Visually inspect every zone
 Open `inspect-frames.png` (and additional timestamps if needed) with your vision tool and verify what automated scanning alone cannot judge:
@@ -52,7 +52,7 @@ Open `inspect-frames.png` (and additional timestamps if needed) with your vision
 - **Image / Graphic Zones:** Are charts, screenshots, badges, and callouts readable and inside `imageTop` / `imageMid`?
 
 ### 3. Write verified `issues.json` and `review-report.md`
-Merge automated hits with your visual findings into `<name>-safe-review/issues.json` (schema below), with `"reviewer": "agent"`, dropping false positives (open each `camera` hit's frame before dropping it) and adding semantic issues (misplaced hooks, eyeline obstructions, tiny unreadable labels, wrong aspect ratio). Write `<name>-safe-review/review-report.md` listing every problem with timestamps, affected platforms, and exact pixel fixes.
+Merge automated hits with your visual findings into `<name>-safe-review/issues.json` (schema below), with `"reviewer": "agent"`, dropping false positives only after opening each hit's frame (a `soft` hit can still be soft or upscaled text) and adding semantic issues (misplaced hooks, eyeline obstructions, tiny unreadable labels, wrong aspect ratio). Write `<name>-safe-review/review-report.md` listing every problem with timestamps, affected platforms, and exact pixel fixes.
 
 ### 4. Generate ONE final `review.png` and inspect it
 ```bash
@@ -115,7 +115,7 @@ Pick the pipeline that matches the source:
    python3 <skill>/scripts/audit.py <name>-safe-export/tiktok/<name>-tiktok.mp4 --apps tiktok --out <tmp>
    python3 <skill>/scripts/audit.py <name>-safe-export/youtube/<name>-youtube.mp4 --apps youtube --out <tmp>
    ```
-   Confirm identical frame counts (`round(DUR * fps)`) across all 3 platforms and measured loudness/true peak. Open every `graphic` and `face` hit and a sample of `camera` hits; write the real ones into `<tmp>/verified-issues.json`. If any real issue remains, fix and re-render before finishing.
+   Confirm identical frame counts (`round(DUR * fps)`) across all 3 platforms and measured loudness/true peak. Open every hit (`graphic`, `face` and `soft` alike; open a `soft` hit at each time in its span); write the real ones into `<tmp>/verified-issues.json`. If any real issue remains, fix and re-render before finishing.
 6. **Generate ONE final `review.png` and inspect it visually:**
    ```bash
    python3 <skill>/scripts/review_png.py --mode export \

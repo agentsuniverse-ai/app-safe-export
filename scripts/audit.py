@@ -10,8 +10,9 @@ bottom caption bar, right+bottom UI L-zone, side bleed), clusters detections ove
 and writes <out>/audit.json (plus optional <out>/inspect-frames.png for visual review).
 
 Everything it finds is a RAW HIT, not a verdict: a platform with hits is "NEEDS REVIEW", never FAIL, and one without is
-"NO RAW HITS", never PASS. Each hit is labelled "graphic" (crisp edges: text, cards, boxes), "camera" (soft edges: a hand,
-a microphone, the room; likely camera picture) or "face" (a face OpenCV found under a band, when OpenCV is installed).
+"NO RAW HITS", never PASS. Each hit is labelled "graphic" (crisp or two-tone edges: text, cards, boxes), "soft" (soft
+edges: the camera picture, such as a hand, a microphone or the room, or soft/upscaled text) or "face" (a face OpenCV found
+under a band, when OpenCV is installed). Every hit is listed, whatever its label: open each one.
 Only a verified issues.json, written after looking at every hit, carries PASS, WARN or FAIL (see SKILL.md).
 """
 import argparse
@@ -123,7 +124,7 @@ def _sample_timestamps(duration, every):
 
 
 def _extract_sampled_frames(video_path, duration, every, tmp_dir):
-    """Extract 540x960 frames at sampled timestamps, returning [(t, Image), ...]."""
+    """Extract frames at sampled timestamps, returning [(t, 540x960 Image, path of the full-size PNG), ...]."""
     ts = _sample_timestamps(duration, every)
     frames = []
     # Fast path: uniform extraction via ffmpeg fps filter when standard sampling
@@ -131,34 +132,39 @@ def _extract_sampled_frames(video_path, duration, every, tmp_dir):
         eff_every = max(0.1, float(every))
         if duration / eff_every > 120:
             eff_every = round(duration / 120.0, 2)
-        vf = (
-            f"fps={1.0 / eff_every:.6f},"
-            "scale=540:960:force_original_aspect_ratio=decrease,"
-            "pad=540:960:(ow-iw)/2:(oh-ih)/2:black"
+        fc = (
+            f"[0:v]fps={1.0 / eff_every:.6f},split=2[a][b];"
+            "[a]scale=540:960:force_original_aspect_ratio=decrease,pad=540:960:(ow-iw)/2:(oh-ih)/2:black[s]"
         )
         cmd = [
-            "ffmpeg", "-v", "error", "-y", "-i", video_path,
-            "-vf", vf, os.path.join(tmp_dir, "f%05d.png"),
+            "ffmpeg", "-v", "error", "-y", "-i", video_path, "-filter_complex", fc,
+            "-map", "[s]", os.path.join(tmp_dir, "small-%05d.png"), "-map", "[b]", os.path.join(tmp_dir, "full-%05d.png"),
         ]
         subprocess.run(cmd, check=True)
-        files = sorted(glob.glob(os.path.join(tmp_dir, "f*.png")))
+        files = sorted(glob.glob(os.path.join(tmp_dir, "small-*.png")))
         for i, fp in enumerate(files):
             # FFmpeg's fps filter samples at half-interval centers: (i + 0.5) * eff_every
             t_est = min(max(0.0, duration - 0.01), (i + 0.5) * eff_every)
-            frames.append((round(t_est, 3), Image.open(fp).convert("RGB")))
+            full = os.path.join(tmp_dir, "full-" + os.path.basename(fp)[len("small-"):])
+            frames.append((round(t_est, 3), Image.open(fp).convert("RGB"), full))
         # Ensure 0.3s and near-end anchors are covered if missed
         for anchor in (min(0.3, max(0.0, duration - 0.05)), max(0.0, duration - 0.5)):
             if all(abs(anchor - x[0]) >= max(0.25, eff_every * 0.6) for x in frames):
-                im = extract_frame_at(video_path, anchor, duration)
-                im = _fit_540x960(im)
-                frames.append((round(anchor, 3), im))
+                frames.append(_sample_at(video_path, anchor, duration, tmp_dir))
         frames.sort(key=lambda x: x[0])
         return frames
 
     for t in ts:
-        im = _fit_540x960(extract_frame_at(video_path, t, duration))
-        frames.append((t, im))
+        frames.append(_sample_at(video_path, t, duration, tmp_dir))
     return frames
+
+
+def _sample_at(video_path, t, duration, tmp_dir):
+    """(t, 540x960 Image, full-size PNG path) for one timestamp."""
+    im = extract_frame_at(video_path, t, duration)
+    full = os.path.join(tmp_dir, f"anchor-{t:010.3f}.png")
+    im.save(full)
+    return (round(t, 3), _fit_540x960(im), full)
 
 
 def _fit_540x960(im):
@@ -321,7 +327,7 @@ def _evaluate_box_against_profile(box, S):
         intr = y1 - S["bottom"]
         hits.append(("bottom_danger", "fail" if intr >= 16 else "warn", intr))
 
-    if x1 > S["col"] + 8 and y1 > S["colTop"] + 8:
+    if x1 > S["col"] + 8 and y1 > S["colTop"] + 8 and y0 < S["bottom"] - 8:   # wholly under the bottom band: reported there
         intr = x1 - S["col"]
         hits.append(("right_ui_l_zone", "fail" if intr >= 16 else "warn", intr))
 
@@ -385,9 +391,9 @@ def _pick_recommended_times(duration, issues, activity_by_t):
 
     # Hero: peak of highest-severity / deepest issue, else most active middle frame
     if issues:
-        ranked = sorted(   # text and graphics before the likely camera picture
+        ranked = sorted(   # text and graphics before soft-edged hits
             issues,
-            key=lambda it: (it.get("kind") == "camera", 0 if it["severity"] == "fail" else 1, -it.get("_intrusion", 0), it["t_peak"]),
+            key=lambda it: (it.get("kind") == "soft", 0 if it["severity"] == "fail" else 1, -it.get("_intrusion", 0), it["t_peak"]),
         )
         hero = round(ranked[0]["t_peak"], 2)
     elif activity_by_t:
@@ -406,7 +412,7 @@ def _pick_recommended_times(duration, issues, activity_by_t):
     for lo, hi, default_t in thirds:
         in_bin = [it for it in issues if lo <= it["t_peak"] < hi]
         if in_bin:
-            best = sorted(in_bin, key=lambda it: (it.get("kind") == "camera", 0 if it["severity"] == "fail" else 1, -it.get("_intrusion", 0)))[0]
+            best = sorted(in_bin, key=lambda it: (it.get("kind") == "soft", 0 if it["severity"] == "fail" else 1, -it.get("_intrusion", 0)))[0]
             strip.append(round(best["t_peak"], 2))
         else:
             strip.append(default_t)
@@ -437,7 +443,7 @@ def _save_inspect_sheet(frames, out_path):
     f_mark = _load_font(12, bold=False)
     marks = [180, 290, 700, 880, 1180, 1440, 1540]
 
-    for idx, (t, im) in enumerate(chosen):
+    for idx, (t, im, *_) in enumerate(chosen):
         cx = (idx % cols) * cw
         cy = (idx // cols) * ch
         fx, fy = cx + pad_l, cy + pad_t
@@ -455,11 +461,15 @@ def _save_inspect_sheet(frames, out_path):
     return out_path
 
 
-# A hit's own crossing is judged on the full-size frame: rendered text, cards and box strokes change in one pixel step, the
-# camera picture over several (lens, motion, compression). CRISP_STEP: share of a 4 px edge one pixel step must carry to count
-# as crisp. Below CAMERA_CRISP crisp edges, a hit is labelled "camera" (likely camera picture): on talking-head footage camera
-# hits measured 0.00 to 0.13 and real text and boxes 0.38 to 0.57. A label, never a drop: every hit stays listed for review.
-CRISP_STEP, CAMERA_CRISP, STRONG_EDGE = 0.9, 0.15, 48.0
+# Every detection is judged on its own full-size frame, on the part of it inside the band it crosses. Rendered text, cards and
+# box strokes change in one pixel step; the camera picture over several (lens, motion, compression). CRISP_STEP: share of a
+# 4 px edge one pixel step must carry to count as crisp. A detection is "graphic" when CAMERA_CRISP or more of its strong
+# edges are crisp, or when TWO_TONE or more of its pixels fall in two brightness levels (soft or upscaled text on a plain
+# background), or when there is too little to judge (under MIN_EDGES strong edges, or no area). Only then is it "soft".
+# Measured: talking-head camera detections 0.00 to 0.14 crisp and at most 0.63 two-tone; text at 1x 0.35 to 0.57 crisp;
+# text upscaled 1.5x to 3x or blurred 1 px 0.03 to 0.13 crisp but 0.69 to 0.79 two-tone. Both extra tests only ever move a
+# hit to "graphic". A label, never a drop: every hit stays listed for review.
+CRISP_STEP, CAMERA_CRISP, STRONG_EDGE, TWO_TONE, MIN_EDGES = 0.9, 0.15, 48.0, 0.65, 8
 
 
 def _band_region(zone, bbox, S):
@@ -497,19 +507,26 @@ def edge_crispness(im, region):
     return int(r.size), (float((r >= CRISP_STEP).mean()) if r.size else 0.0)
 
 
-def _classify_hit(cl, S, video_path, duration, cache):
-    """("graphic" or "camera", crisp share) for one raw hit, judged on up to three full-size frames of its span."""
-    region = _band_region(cl["zone"], cl["bbox"], S)
-    best = 0.0
-    for t in sorted({round(cl["t_start"], 2), round(cl["t_peak"], 2), round(cl["t_end"], 2)}):
-        if t not in cache:
-            if len(cache) >= 24:
-                cache.pop(next(iter(cache)))
-            cache[t] = extract_frame_at(video_path, t, duration)
-        best = max(best, edge_crispness(cache[t], region)[1])
-        if best >= CAMERA_CRISP:
-            break
-    return ("graphic" if best >= CAMERA_CRISP else "camera"), best
+def two_tone_share(im, region):
+    """Share of the region's pixels in its two most common brightness levels (64 levels) of a 1080x1920 RGB image."""
+    a = np.asarray(im, dtype=np.float32)
+    sx, sy = a.shape[1] / 1080.0, a.shape[0] / 1920.0
+    x0, y0, x1, y1 = [int(round(v)) for v in (region[0] * sx, region[1] * sy, region[2] * sx, region[3] * sy)]
+    c = a[max(0, y0):max(0, y1), max(0, x0):max(0, x1)]
+    if c.shape[0] < 4 or c.shape[1] < 4:
+        return 0.0
+    Y = 0.299 * c[..., 0] + 0.587 * c[..., 1] + 0.114 * c[..., 2]
+    hist = np.histogram(Y, bins=64, range=(0, 256))[0]
+    return float(np.sort(hist)[-2:].sum() / max(1, hist.sum()))
+
+
+def classify_region(im, region):
+    """("graphic" or "soft", crisp share, two-tone share) for the part of a detection inside a band (see above)."""
+    n, crisp = edge_crispness(im, region)
+    tone = two_tone_share(im, region)
+    if n < MIN_EDGES or crisp >= CAMERA_CRISP or tone >= TWO_TONE:
+        return "graphic", crisp, tone
+    return "soft", crisp, tone
 
 
 def _face_detector():
@@ -541,6 +558,38 @@ def _detect_faces(det, im540):
     return out
 
 
+def _scan_boxes(feats, sampled, layout):
+    """Per sampled frame, the crisp text/graphic boxes the scan finds: ([(t, boxes)], [(t, area)], layout used)."""
+    if layout == "auto":
+        avg_flat = float(np.mean([f["flat_frac"] for f in feats])) if feats else 0.0
+        effective_layout = "graphics" if avg_flat >= 0.62 else "talking-head"
+    else:
+        effective_layout = layout
+
+    # Compute per-frame dynamic cell masks when enough frames exist
+    n_frames = len(feats)
+    if n_frames >= 4:
+        all_rgb = np.stack([f["mean_rgb"] for f in feats], axis=0)
+        med_rgb = np.median(all_rgb, axis=0)
+        edge_md = 45.0 if effective_layout == "graphics" else 72.0
+        all_sh = np.stack([(f["E_c"] >= edge_md).mean(axis=2) for f in feats], axis=0)
+        med_sh = np.median(all_sh, axis=0)
+        dyn_masks = [
+            (np.max(np.abs(all_rgb[i] - med_rgb), axis=2) >= 22.0) | ((all_sh[i] - med_sh) >= 0.05)
+            for i in range(n_frames)
+        ]
+    else:
+        dyn_masks = [np.zeros((64, 36), dtype=bool) for _ in range(n_frames)]
+
+    frame_boxes = []
+    activity_by_t = []
+    for i, (t, _, _) in enumerate(sampled):
+        boxes = _extract_overlay_boxes(feats[i], dyn_masks[i], effective_layout)
+        frame_boxes.append((t, boxes))
+        activity_by_t.append((t, sum((b[2] - b[0]) * (b[3] - b[1]) for b in boxes)))
+    return frame_boxes, activity_by_t, effective_layout
+
+
 def audit_video(
     video_path,
     apps=("instagram", "tiktok", "youtube"),
@@ -568,53 +617,46 @@ def audit_video(
         if save_stills_path:
             _save_inspect_sheet(sampled, save_stills_path)
 
-        feats = [_compute_frame_features(im) for _, im in sampled]
+        feats = [_compute_frame_features(im) for _, im, _ in sampled]
         det, face_note = _face_detector() if faces else (None, "turned off (--no-faces)")
-        face_boxes = [(t, _detect_faces(det, im)) for t, im in sampled] if det else []
+        face_boxes = []
+        if det:
+            try:
+                face_boxes = [(t, _detect_faces(det, im)) for t, im, _ in sampled]
+            except Exception as exc:
+                det, face_note, face_boxes = None, f"OpenCV's face detector failed ({type(exc).__name__})", []
 
-    if layout == "auto":
-        avg_flat = float(np.mean([f["flat_frac"] for f in feats])) if feats else 0.0
-        effective_layout = "graphics" if avg_flat >= 0.62 else "talking-head"
-    else:
-        effective_layout = layout
+        for app in apps:
+            assert app in P["profiles"], f"unknown app {app}; known: {list(P['profiles'])}"
+        bands = {app: {**P["profiles"][app], "left": P["left"], "right": P["right"], "colTop": P["colTop"]} for app in apps}
+        frame_boxes, activity_by_t, effective_layout = _scan_boxes(feats, sampled, layout)
 
-    # Compute per-frame dynamic cell masks when enough frames exist
-    n_frames = len(feats)
-    if n_frames >= 4:
-        all_rgb = np.stack([f["mean_rgb"] for f in feats], axis=0)
-        med_rgb = np.median(all_rgb, axis=0)
-        edge_md = 45.0 if effective_layout == "graphics" else 72.0
-        all_sh = np.stack([(f["E_c"] >= edge_md).mean(axis=2) for f in feats], axis=0)
-        med_sh = np.median(all_sh, axis=0)
-        dyn_masks = [
-            (np.max(np.abs(all_rgb[i] - med_rgb), axis=2) >= 22.0) | ((all_sh[i] - med_sh) >= 0.05)
-            for i in range(n_frames)
-        ]
-    else:
-        dyn_masks = [np.zeros((64, 36), dtype=bool) for _ in range(n_frames)]
-
-    frame_boxes = []
-    activity_by_t = []
-    for i, (t, _) in enumerate(sampled):
-        boxes = _extract_overlay_boxes(feats[i], dyn_masks[i], effective_layout)
-        frame_boxes.append((t, boxes))
-        activity_by_t.append((t, sum((b[2] - b[0]) * (b[3] - b[1]) for b in boxes)))
+        # Judge every detection on its own full-size frame, once per app and band it crosses (one frame in memory at a time)
+        judged = {}
+        for i, (t, boxes) in enumerate(frame_boxes):
+            todo = [(j, b, app, zone) for j, b in enumerate(boxes) for app in apps
+                    for zone, _, _ in _evaluate_box_against_profile(b, bands[app])]
+            if not todo:
+                continue
+            im = Image.open(sampled[i][2]).convert("RGB")
+            for j, b, app, zone in todo:
+                judged[(i, j, app, zone)] = classify_region(im, _band_region(zone, b, bands[app]))
 
     platforms_out = {}
-    frame_cache = {}
     for app in apps:
-        assert app in P["profiles"], f"unknown app {app}; known: {list(P['profiles'])}"
+        S = bands[app]
         prof = P["profiles"][app]
-        S = {**prof, "left": P["left"], "right": P["right"], "colTop": P["colTop"]}
         Z = prof.get("zones") or {}
         label = labels.get(app, app.title())
 
-        # Collect raw detections per zone and cluster across time (faces apart from text and graphics)
+        # Cluster detections across time: one cluster holds one zone and one label (graphic, soft or face), so a crisp
+        # caption is never folded into a soft camera hit in the same band.
         clusters = []  # list of dicts
-        for kind, per_frame in (("scan", frame_boxes), ("face", face_boxes)):
-            for t, boxes in per_frame:
-                for b in boxes:
+        for source, per_frame in (("scan", frame_boxes), ("face", face_boxes)):
+            for i, (t, boxes) in enumerate(per_frame):
+                for j, b in enumerate(boxes):
                     for zone, sev, intr in _evaluate_box_against_profile(b, S):
+                        kind, crisp, tone = judged[(i, j, app, zone)] if source == "scan" else ("face", None, None)
                         matched = None
                         for cl in clusters:
                             if cl["zone"] == zone and cl["_kind"] == kind and (t - cl["t_end"]) <= max(every * 2.2, 1.2):
@@ -633,10 +675,14 @@ def audit_video(
                                 "_peak_area": (b[2] - b[0]) * (b[3] - b[1]),
                                 "_kind": kind,
                                 "_n": 1,
+                                "_crisp": crisp,
+                                "_tone": tone,
                             })
                         else:
                             matched["t_end"] = t
                             matched["_n"] += 1
+                            if crisp is not None:
+                                matched["_crisp"], matched["_tone"] = max(matched["_crisp"], crisp), max(matched["_tone"], tone)
                             if sev == "fail":
                                 matched["severity"] = "fail"
                             area = (b[2] - b[0]) * (b[3] - b[1])
@@ -680,15 +726,13 @@ def audit_video(
             if cl["_kind"] == "face" and (cl["_n"] < 2 or cl["zone"] == "side_bleed"):
                 continue   # one sampled frame only is most likely the detector's mistake; faces are checked against the apps' UI, not the edge margin
             msg, fix = _issue_copy(cl["zone"], cl["bbox"], cl["_intrusion"], label, S, Z)
-            if cl["_kind"] == "face":
-                kind, crisp = "face", None
+            kind, crisp = cl["_kind"], cl["_crisp"]
+            if kind == "face":
                 msg = "Face (found by OpenCV, which can be wrong) " + msg[len("Text/graphic "):]
-                fix = "Look at the frame: if it is a face the viewer must see, move it out of the band; else drop this hit."
-            else:
-                kind, crisp = _classify_hit(cl, S, video_path, duration, frame_cache)
-                if kind == "camera":
-                    msg = "Likely camera picture (soft edges, no crisp text or graphic edge) " + msg[len("Text/graphic "):]
-                    fix = "Look at the frame: if it is the camera picture (a hand, a prop, the room), drop it; if it is text or a graphic: " + fix[0].lower() + fix[1:]
+                fix = "Open the frame: if it is a face the viewer must see, move it out of the band; else note it as not a face."
+            elif kind == "soft":
+                msg = "Soft edges (the camera picture, or soft/upscaled text) " + msg[len("Text/graphic "):]
+                fix = "Open the frame at each time in this span: if any of it is text or a graphic, " + fix[0].lower() + fix[1:]
             t_start = round(cl["t_start"], 2)
             t_end = round(cl["t_end"], 2)
             t_peak = round(cl["t_peak"], 2)
@@ -707,11 +751,11 @@ def audit_video(
                 "message": msg,
                 "fix": fix,
                 "kind": kind,
-                **({"crisp": round(crisp, 3)} if crisp is not None else {}),
+                **({"crisp": round(crisp, 3), "two_tone": round(cl["_tone"], 3)} if crisp is not None else {}),
                 "_intrusion": cl["_intrusion"],
             })
 
-        order = {"measured": 0, "graphic": 1, "face": 2, "camera": 3}
+        order = {"measured": 0, "graphic": 1, "face": 2, "soft": 3}
         issues.sort(key=lambda it: (order.get(it.get("kind"), 1), 0 if it["severity"] == "fail" else 1, it["t_start"], -it.get("_intrusion", 0)))
         for idx, it in enumerate(issues, 1):
             it["id"] = idx
@@ -719,7 +763,7 @@ def audit_video(
         rec = _pick_recommended_times(duration, issues, activity_by_t)
         # Strip internal helper keys
         clean_issues = [{k: v for k, v in it.items() if not k.startswith("_")} for it in issues]
-        kinds = {k: sum(1 for it in clean_issues if it.get("kind") == k) for k in ("graphic", "camera", "face", "measured")}
+        kinds = {k: sum(1 for it in clean_issues if it.get("kind") == k) for k in ("graphic", "soft", "face", "measured")}
         platforms_out[app] = {
             # A raw scan never says PASS or FAIL: only a verified issues.json does (SKILL.md).
             "status": "NEEDS REVIEW" if clean_issues else "NO RAW HITS",
@@ -796,14 +840,14 @@ def main():
     for app, data in result["platforms"].items():
         k = data["kinds"]
         if data["issues"]:
-            parts = [f"{k['graphic']} text/graphic", f"{k['camera']} likely camera picture"]
+            parts = [f"{k['graphic']} text/graphic", f"{k['soft']} soft edges (camera picture, or soft/upscaled text)"]
             parts += [f"{k['face']} face"] if k["face"] else []
             parts += [f"{k['measured']} size/aspect"] if k["measured"] else []
             print(f"  {app:10s}  NEEDS REVIEW  {data['raw_hits']} raw hits: {', '.join(parts)}  hero={data['recommended_times']['hero']}s")
         else:
             print(f"  {app:10s}  NO RAW HITS  (not verified)  hero={data['recommended_times']['hero']}s")
-        shown = [it for it in data["issues"] if it.get("kind") != "camera"][:6]
-        shown += [it for it in data["issues"] if it.get("kind") == "camera"][:max(0, 4 - len(shown))]
+        shown = [it for it in data["issues"] if it.get("kind") != "soft"][:6]
+        shown += [it for it in data["issues"] if it.get("kind") == "soft"][:max(0, 4 - len(shown))]
         for it in shown:
             print(f"    #{it['id']} [{it.get('kind', 'graphic')}] {it['t_start']:.1f}-{it['t_end']:.1f}s {it['zone']}: {it['message']}")
         if len(data["issues"]) > len(shown):

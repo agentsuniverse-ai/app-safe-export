@@ -4,7 +4,7 @@
     {
       "id": 1,
       "prompt": "Check this finished vertical short at ./clip-final.mp4. Will any of my captions, opening hook, or graphics get hidden by Instagram Reels, TikTok, or YouTube Shorts UI?",
-      "expected_output": "Runs audit mode (Mode A) using scripts/audit.py with --save-stills, treats audit.py's output as raw hits marked NEEDS REVIEW (never a FAIL by itself), opens the text/graphic and face hits first and checks the likely-camera-picture hits before dropping them, visually inspects frames across all danger and placement zones (top, bottom, right+bottom UI L-zone, side bleed, hook, eyeline, captions, graphics), writes a verified issues.json (reviewer agent) and review-report.md, generates ONE side-by-side 3-platform review.png in clip-final-safe-review/review.png, states conservative-estimate disclaimer, and explains what source files are needed to fix baked-in issues.",
+      "expected_output": "Runs audit mode (Mode A) using scripts/audit.py with --save-stills, treats audit.py's output as raw hits marked NEEDS REVIEW (never a FAIL by itself), opens every hit (text/graphic, face and soft-edged alike) before keeping or dropping it, visually inspects frames across all danger and placement zones (top, bottom, right+bottom UI L-zone, side bleed, hook, eyeline, captions, graphics), writes a verified issues.json (reviewer agent) and review-report.md, generates ONE side-by-side 3-platform review.png in clip-final-safe-review/review.png, states conservative-estimate disclaimer, and explains what source files are needed to fix baked-in issues.",
       "files": []
     },
     {

@@ -96,7 +96,7 @@ COLOR_WARN = (217, 119, 6)      # #D97706
 COLOR_FAIL = (220, 38, 38)      # #DC2626
 COLOR_RAW = COLOR_WARN          # a raw hit: to be looked at, not a verdict
 COLOR_NEUTRAL = (71, 85, 105)   # #475569: a raw scan with nothing to show
-KIND_TAGS = {"graphic": "TEXT/GRAPHIC", "camera": "CAMERA?", "face": "FACE?", "measured": "MEASURED"}
+KIND_TAGS = {"graphic": "TEXT/GRAPHIC", "soft": "SOFT EDGES", "face": "FACE?", "measured": "MEASURED"}
 EMPTY_VERIFIED = "No text, captions, or graphics cross danger bands across all checked frames."
 EMPTY_RAW = ("The automated scan found no raw hits. Not verified: faces, hook and caption placement and overlaps "
              "were not checked; look at the frames before calling it clean.")
@@ -369,10 +369,8 @@ def render_annotated_frame(raw_im, target_w, target_h, S, Z, issues_at_t, show_z
         sev = str(it.get("severity", "fail")).lower()
         stroke_col = (255, 230, 0, 255) if sev == "fail" else (250, 204, 21, 240)
         lw = 4 if not mini else 2
-        if raw:   # raw hits: amber, and the likely camera picture thin and grey so text and graphics stand out
-            camera = it.get("kind") == "camera"
-            stroke_col = (148, 163, 184, 200) if camera else (245, 158, 11, 245)
-            lw = (2 if not mini else 1) if camera else lw
+        if raw:   # raw hits: amber for text and graphics, light slate for soft edges (still a hit to open)
+            stroke_col = (203, 213, 225, 235) if it.get("kind") == "soft" else (245, 158, 11, 245)
         d.rectangle([bx0, by0, bx1, by1], outline=stroke_col, width=lw)
         scaled_boxes.append((it, sev, bx0, by0, bx1, by1))
 
@@ -383,7 +381,7 @@ def render_annotated_frame(raw_im, target_w, target_h, S, Z, issues_at_t, show_z
     for it, sev, bx0, by0, bx1, by1 in scaled_boxes:
         pill_bg = (220, 38, 38, 245) if sev == "fail" else (217, 119, 6, 245)
         if raw:
-            pill_bg = (71, 85, 105, 235) if it.get("kind") == "camera" else (217, 119, 6, 245)
+            pill_bg = (71, 85, 105, 235) if it.get("kind") == "soft" else (217, 119, 6, 245)
         tag = f"#{it.get('id', '?')}"
         pw, ph = measure_pill(tag, badge_font, pad_x=b_pad_x, pad_y=b_pad_y)
         px = min(max(3, bx0), max(3, target_w - pw - 3))
@@ -721,7 +719,7 @@ def build_review_png(
         ("box", (239, 68, 68), "Danger & UI L-Zone"),
         ("box", (234, 179, 8), "Hook Zone"),
         ("dash", (250, 204, 21), "Eyeline Guide"),
-        ("outline", (255, 230, 0) if verified else (245, 158, 11), "Flagged Violation" if verified else "Raw Hit (grey: likely camera picture)"),
+        ("outline", (255, 230, 0) if verified else (245, 158, 11), "Flagged Violation" if verified else "Raw Hit (light: soft edges, camera picture or soft text)"),
     ]
     for kind, col, txt in legend_items:
         if kind == "box":
@@ -888,8 +886,8 @@ def build_review_png(
                 fy += len(nlines) * 18 + 8
         else:
             hdr_col = (252, 165, 165) if status == "FAIL" and verified else (253, 230, 138)
-            n_cam = sum(1 for it in issues if it.get("kind") == "camera")
-            hdr = f"ISSUES FOUND ({len(issues)})" if verified else f"RAW HITS ({len(issues)}) · {len(issues) - n_cam} TO CHECK FIRST · {n_cam} LIKELY CAMERA · NOT VERIFIED"
+            n_soft = sum(1 for it in issues if it.get("kind") == "soft")
+            hdr = f"ISSUES FOUND ({len(issues)})" if verified else f"RAW HITS ({len(issues)}) · {len(issues) - n_soft} TEXT/GRAPHIC/FACE · {n_soft} SOFT EDGES · OPEN EACH"
             draw.text((hx, fy), hdr, font=f_sec, fill=hdr_col)
             fy += 28
             for it in issues[:8]:
@@ -898,8 +896,8 @@ def build_review_png(
                 sev_txt = (252, 165, 165) if sev == "fail" else (253, 230, 138)
                 tag = sev.upper()
                 if not verified:   # a raw hit says what it probably is, never FAIL or WARN
-                    camera = it.get("kind") == "camera"
-                    sev_col, sev_txt = (COLOR_NEUTRAL, TXT_LIGHT) if camera else (COLOR_RAW, (253, 230, 138))
+                    soft = it.get("kind") == "soft"
+                    sev_col, sev_txt = (COLOR_NEUTRAL, TXT_LIGHT) if soft else (COLOR_RAW, (253, 230, 138))
                     tag = KIND_TAGS.get(it.get("kind"), "RAW")
                 pw1, _ = draw_pill(draw, hx, fy, f"#{it['id']}", f_badge, bg=sev_col, fg=(255, 255, 255), pad_x=7, pad_y=2, radius=5)
                 pw2, _ = draw_pill(draw, hx + pw1 + 6, fy, tag, f_badge, bg=(55, 24, 29) if sev == "fail" and verified else (30, 41, 59) if not verified else (66, 42, 14), fg=sev_txt, outline=sev_col, pad_x=7, pad_y=2, radius=5)

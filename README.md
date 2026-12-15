@@ -12,7 +12,7 @@ Instagram Reels, TikTok and YouTube Shorts each draw their own buttons and text 
 | Clean footage plus a `.srt` or `.ass` subtitle file | **Three exports.** Captions (and an optional hook line) burned in at each app's safe spot, written to `instagram/`, `tiktok/` and `youtube/`. |
 | An HTML canvas page, or Remotion / React / Python video code | **Three exports.** The layout adapts to each app's profile, is rendered per app and is checked on the actual MP4s. A canvas page can also be rendered as it is to one `.mp4`, to audit before changing anything. |
 
-The scripts flag; they don't judge. A scan on its own says **NEEDS REVIEW** with each raw hit labelled text/graphic, likely camera picture, or face, and the page check lists what it could **not** check. PASS or FAIL comes only after every hit has been looked at.
+The scripts flag; they don't judge. A scan on its own says **NEEDS REVIEW** with each raw hit labelled text/graphic, soft edges (the camera picture, or soft text), or face, and the page check lists what it could **not** check. PASS or FAIL comes only after every hit has been looked at.
 
 ## Install
 

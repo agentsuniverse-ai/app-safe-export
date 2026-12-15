@@ -106,6 +106,27 @@ class Crispness(unittest.TestCase):
         n, crisp = audit.edge_crispness(im, [100, 1520, 900, 1900])
         self.assertLess(crisp, audit.CAMERA_CRISP)
 
+    def test_soft_text_on_a_plain_background_is_graphic(self):
+        im = Image.new("RGB", (540, 960), (20, 20, 30))
+        d = ImageDraw.Draw(im)
+        for i in range(8):
+            d.rectangle([60 + i * 45, 780, 80 + i * 45, 810], fill=(250, 250, 250))
+        im = im.resize((1080, 1920), Image.BICUBIC).filter(ImageFilter.GaussianBlur(1))   # text made at half size, upscaled
+        kind, crisp, tone = audit.classify_region(im, [100, 1540, 900, 1640])
+        self.assertLess(crisp, audit.CAMERA_CRISP)
+        self.assertEqual(kind, "graphic")
+
+    def test_soft_picture_is_soft(self):
+        rng = np.random.default_rng(3)
+        noise = (rng.random((1920 // 8, 1080 // 8, 3)) * 255).astype(np.uint8)
+        im = Image.fromarray(noise).resize((1080, 1920), Image.BICUBIC).filter(ImageFilter.GaussianBlur(2.5))
+        self.assertEqual(audit.classify_region(im, [100, 1520, 900, 1900])[0], "soft")
+
+    def test_nothing_to_judge_is_graphic(self):
+        im = Image.new("RGB", (1080, 1920), (20, 20, 30))
+        self.assertEqual(audit.classify_region(im, [940, 1600, 1080, 1500])[0], "graphic")   # no area
+        self.assertEqual(audit.classify_region(im, [100, 1600, 900, 1700])[0], "graphic")    # no edges
+
     def test_band_region(self):
         S = dict(IG_SAFE)
         self.assertEqual(audit._band_region("bottom_danger", [0, 1132, 716, 1854], S), [0, 1500, 716, 1854])
@@ -163,6 +184,7 @@ class PageChecks(unittest.TestCase):
             for app, data in result["platforms"].items():
                 self.assertIn(data["status"], ("NEEDS REVIEW", "NO RAW HITS"))
                 self.assertTrue(any(it["kind"] == "graphic" and it["zone"] == "right_ui_l_zone" for it in data["issues"]), app)
+                self.assertFalse(any(it["kind"] == "soft" for it in data["issues"]), app)   # everything on the page is drawn
 
 
 if __name__ == "__main__":
