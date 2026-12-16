@@ -404,7 +404,7 @@ async def check(pw, c, app, v, eyes_every=0.5):
     frames = res.pop("items")
     res["roles"] = None
     if frames is not None:
-        zones, safe = res["zones"] or {}, {**{"colTop": 880, "left": 65, "right": 1015}, **(res["safe"] or {})}
+        zones, safe = res["zones"] or {}, {**{"colTop": 880, "left": 75, "right": 1005}, **(res["safe"] or {})}
         roles, labels, problems = {}, set(), {}
         for i, items in enumerate(frames):
             t = i / c["fps"]

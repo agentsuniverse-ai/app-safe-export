@@ -28,7 +28,7 @@ import review_png  # noqa: E402
 
 PROFILES = json.load(open(os.path.join(SCRIPTS, "profiles.json")))
 IG = PROFILES["profiles"]["instagram"]
-IG_SAFE = {"top": IG["top"], "bottom": IG["bottom"], "col": IG["col"], "colTop": 880, "left": 65, "right": 1015}
+IG_SAFE = {"top": IG["top"], "bottom": IG["bottom"], "col": IG["col"], "colTop": 880, "left": PROFILES["left"], "right": PROFILES["right"]}
 IG_ZONES = IG["zones"]
 
 

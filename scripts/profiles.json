@@ -2,8 +2,8 @@
   "_note": "Conservative normal-post safe-area profiles and placement zones on a 1080 x 1920 (9:16) frame. top: px covered at top. bottom: y where the bottom danger band begins. col: x where the right button column begins (from colTop down). All zone boxes are [x0, y0, x1, y1]. See references/safe-areas.md.",
   "width": 1080,
   "height": 1920,
-  "left": 65,
-  "right": 1015,
+  "left": 75,
+  "right": 1005,
   "colTop": 880,
   "labels": {
     "instagram": "Instagram Reels",
@@ -32,7 +32,7 @@
       "bottom": 1440,
       "col": 905,
       "zones": {
-        "safe": [65, 290, 905, 1440],
+        "safe": [75, 290, 905, 1440],
         "hook": [150, 310, 930, 560],
         "eyeline": 700,
         "eyelineBand": [620, 780],
@@ -46,7 +46,7 @@
       "bottom": 1500,
       "col": 905,
       "zones": {
-        "safe": [65, 290, 905, 1500],
+        "safe": [75, 290, 905, 1500],
         "hook": [140, 310, 940, 560],
         "eyeline": 700,
         "eyelineBand": [620, 780],
@@ -60,7 +60,7 @@
       "bottom": 1440,
       "col": 930,
       "zones": {
-        "safe": [65, 180, 930, 1440],
+        "safe": [75, 180, 930, 1440],
         "hook": [150, 210, 930, 520],
         "eyeline": 700,
         "eyelineBand": [620, 780],
@@ -74,7 +74,7 @@
       "bottom": 1540,
       "col": 960,
       "zones": {
-        "safe": [65, 210, 960, 1540],
+        "safe": [75, 210, 960, 1540],
         "hook": [120, 240, 960, 540],
         "eyeline": 700,
         "eyelineBand": [620, 780],

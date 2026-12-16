@@ -26,7 +26,7 @@ const PROFILES = {
 
 const PROFILE_ZONES = {
   all: {
-    safe: [65, 290, 905, 1440],
+    safe: [75, 290, 905, 1440],
     hook: [150, 310, 930, 560],
     eyeline: 700,
     eyelineBand: [620, 780],
@@ -35,7 +35,7 @@ const PROFILE_ZONES = {
     imageMid: [175, 980, 905, 1400],
   },
   instagram: {
-    safe: [65, 290, 905, 1500],
+    safe: [75, 290, 905, 1500],
     hook: [140, 310, 940, 560],
     eyeline: 700,
     eyelineBand: [620, 780],
@@ -44,7 +44,7 @@ const PROFILE_ZONES = {
     imageMid: [175, 1020, 905, 1460],
   },
   tiktok: {
-    safe: [65, 180, 930, 1440],
+    safe: [75, 180, 930, 1440],
     hook: [150, 210, 930, 520],
     eyeline: 700,
     eyelineBand: [620, 780],
@@ -53,7 +53,7 @@ const PROFILE_ZONES = {
     imageMid: [150, 980, 930, 1400],
   },
   youtube: {
-    safe: [65, 210, 960, 1540],
+    safe: [75, 210, 960, 1540],
     hook: [120, 240, 960, 540],
     eyeline: 700,
     eyelineBand: [620, 780],
@@ -70,7 +70,7 @@ if (!PROFILES[APP]) {
   throw new Error("unknown app " + APP);
 }
 
-const SAFE = { ...PROFILES[APP], left: 65, right: 1015, colTop: 880, colEdge: PROFILES[APP].col + 30 };
+const SAFE = { ...PROFILES[APP], left: 75, right: 1005, colTop: 880, colEdge: PROFILES[APP].col + 30 };
 const ZONES = PROFILE_ZONES[APP];
 const SAFE_VIEW = new URLSearchParams(location.search).has("safe");
 const ZONES_VIEW = new URLSearchParams(location.search).has("zones");

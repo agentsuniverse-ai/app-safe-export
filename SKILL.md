@@ -15,7 +15,7 @@ Read `references/safe-areas.md` before quoting any pixel figures. All working co
 
 ## Honest Uncertainty & Paid Ads Check (Always Apply)
 
-- **Conservative estimates, not live app previews:** Organic normal-post UI sizes vary across phones, OS font settings, caption lengths, and app updates. Always state in your report that profiles are conservative working estimates (set December 2026) and were not previewed inside native mobile apps (only Instagram's button column was calibrated, from one tall-phone screenshot), and offer phone-screenshot calibration (`references/safe-areas.md`).
+- **Conservative estimates, not live app previews:** Organic normal-post UI sizes vary across phones, OS font settings, caption lengths, and app updates. Always state in your report that profiles are conservative working estimates (set December 2026) and were not previewed inside native mobile apps (only Instagram's button column and the side margins were calibrated, from one tall-phone screenshot), and offer phone-screenshot calibration (`references/safe-areas.md`).
 - **Paid ads stop-check:** If the video will run as a **paid ad** with a CTA button (e.g., *Learn More* / *Shop Now*), stop and warn the user: normal-post profiles do not clear ad buttons (~35% / `672 px` bottom band, starting at `y = 1248`). Run an ads-specific layout pass instead of reusing normal-post exports.
 
 ---
@@ -46,7 +46,7 @@ Two placement checks add raw hits too: `hook_placement`, the opening headline (t
 
 ### 2. Visually inspect every zone
 Open `inspect-frames.png` (and additional timestamps if needed) with your vision tool and verify what automated scanning alone cannot judge:
-- **Danger Perimeter:** Top bar (`y < top`), Bottom UI (`y > bottom`), Side bleed (`x < 65` or `x > 1015`).
+- **Danger Perimeter:** Top bar (`y < top`), Bottom UI (`y > bottom`), Side bleed (`x < 75` or `x > 1005`).
 - **Right + Bottom UI L-Zone:** Anything below `y = 880` crossing `x > col` (IG `905`, TT `930`, YT `960`).
 - **Text Hook Zone:** Does the opening title sit cleanly inside `zones.hook` without hitting the top bar or covering the speaker's forehead/eyes? (`audit.py`'s `hook` line names the block it measured: confirm it is the headline.)
 - **Eyeline Guide:** On talking-head clips, are eyes aligned near `y = 700` (`620–780`) and free of text/graphics?
