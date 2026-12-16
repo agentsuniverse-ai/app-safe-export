@@ -369,7 +369,7 @@ def _issue_copy(zone, bbox, intr, label, S, Z):
     """Generate clear message and concrete fix string for a detected danger-zone violation."""
     x0, y0, x1, y1 = bbox
     hook = Z.get("hook", [140, 310, 940, 560])
-    cap = Z.get("captions", [140, 1180, 940, 1460])
+    cap = Z.get("captions", [175, 1180, 905, 1460])
 
     if zone == "top_danger":
         return (

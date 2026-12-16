@@ -130,7 +130,7 @@ class Crispness(unittest.TestCase):
     def test_band_region(self):
         S = dict(IG_SAFE)
         self.assertEqual(audit._band_region("bottom_danger", [0, 1132, 716, 1854], S), [0, 1500, 716, 1854])
-        self.assertEqual(audit._band_region("right_ui_l_zone", [22, 652, 1080, 1598], S), [940, 880, 1080, 1500])
+        self.assertEqual(audit._band_region("right_ui_l_zone", [22, 652, 1080, 1598], S), [905, 880, 1080, 1500])
 
 
 class RawIsNotAVerdict(unittest.TestCase):
