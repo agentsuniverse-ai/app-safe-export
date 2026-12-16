@@ -9,8 +9,8 @@ Copy this file next to the project's page together with an app-export.json (see 
   python3 export.py all [variant]                one file of the tightest ("all") layout, for audit.py; never posted
   python3 export.py --check [app] [variant]      no export: step every frame, list what crosses that app's bands, where
                                                  boxes marked with a role (hook, caption, face) sit wrong, which boxes cover a
-                                                 speaker's eyes (Apple Vision landmarks, macOS; --eyes-every 0 skips it), and
-                                                 what it could not check
+                                                 speaker's eyes (Apple Vision landmarks, macOS; --eyes-every 0 skips it), when
+                                                 the registered content sits off-centre, and what it could not check
   python3 export.py --boxes DIR [app] [variant]  no export: dump every frame's registered boxes (to compare before/after)
   python3 export.py <app> <variant> --stills DIR --at 0.5 3 12.4 [--safe]   exact stills at those seconds (names first: --at takes every number after it)
   python3 export.py --diff DIR_A DIR_B [--ignore LABEL ...]                 compare two --boxes dumps
@@ -181,6 +181,8 @@ async def png(pg, c):
 
 # Role checks (safe_area.js mark(..., { role })): where a hook, a caption or a face sits, not only whether it crosses a band.
 ROLE_TOL = 4   # px a box may reach past its zone, or into a face, before it counts
+BALANCE_TOL = 30   # px; used only when no scripts/profiles.json with "balance" is found (export.py may be copied on its own)
+BALANCE_LINES = 8   # off-centre spans printed before "and N more"
 
 
 def _px(n):
@@ -245,10 +247,15 @@ def role_problems(items, safe, zones):
     return out
 
 
+def _skill_dirs():
+    """Where the skill's scripts may be: beside this file, then the project's or the user's installed skill."""
+    return (HERE, os.path.join(os.getcwd(), ".claude", "skills", "app-safe-export", "scripts"),
+            os.path.expanduser("~/.claude/skills/app-safe-export/scripts"))
+
+
 def _vision():
     """scripts/vision.py beside this file or in the installed skill, or None (export.py may be copied on its own)."""
-    for d in (HERE, os.path.join(os.getcwd(), ".claude", "skills", "app-safe-export", "scripts"),
-              os.path.expanduser("~/.claude/skills/app-safe-export/scripts")):
+    for d in _skill_dirs():
         if os.path.isfile(os.path.join(d, "vision.py")):
             if d not in sys.path:
                 sys.path.insert(0, d)
@@ -273,6 +280,63 @@ def eye_problems(times, faces, frames_items):
     return out
 
 
+def balance_tolerance():
+    """balance.tolerance_px from scripts/profiles.json beside this file or in the installed skill, else BALANCE_TOL."""
+    for d in _skill_dirs():
+        try:
+            with open(os.path.join(d, "profiles.json")) as f:
+                return float(json.load(f)["balance"]["tolerance_px"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return BALANCE_TOL
+
+
+def balance_spans(frames, fps, tol, width=1080, height=1920):
+    """Runs of frames whose registered content sits off-centre: the union of the frame's registered boxes (every role,
+    clipped to the frame) has its centre more than tol px from x = width / 2. One run per side, as
+    [{first, last, n, x0, x1, centre, offset}] with the run's furthest frame (offset < 0: left of centre).
+    A frame with nothing registered on screen neither starts nor ends a run. frames: SAFE_ITEMS per frame."""
+    spans, cur = [], None
+    for i, items in enumerate(frames):
+        xs = [(max(0, b[0]), min(width, b[2])) for b in (it["box"] for it in items)
+              if b[2] > 0 and b[0] < width and b[3] > 0 and b[1] < height]
+        if not xs:
+            continue
+        x0, x1 = min(a for a, _ in xs), max(b for _, b in xs)
+        centre = (x0 + x1) / 2.0
+        offset = centre - width / 2.0
+        if abs(offset) <= tol:
+            cur = None
+            continue
+        t = i / fps
+        if cur is None or (cur["offset"] < 0) != (offset < 0):
+            cur = {"first": t, "last": t, "n": 0, "offset": 0}
+            spans.append(cur)
+        cur["last"], cur["n"] = t, cur["n"] + 1
+        if abs(offset) > abs(cur["offset"]):
+            cur.update(x0=x0, x1=x1, centre=centre, offset=offset)
+    return spans
+
+
+def balance_lines(bal, col):
+    """The --check lines for balance_spans() output: raw, for a person to judge (a layout can be off-centre on purpose)."""
+    tol = bal["tol"]
+    if not bal["spans"]:
+        return [f"  balance: registered content centred within {tol:g} px of x 540 on every frame"]
+    lines = [f"  balance (the union of registered boxes, its centre more than {tol:g} px from x 540; can be on purpose,"
+             " a face on one side and an inset on the other):"]
+    for sp in bal["spans"][:BALANCE_LINES]:
+        side = "left" if sp["offset"] < 0 else "right"
+        gap = "" if col is None else (f", gap to the column (x {col}) {_px(col - sp['x1'])}" if sp["x1"] <= col
+                                      else f", {_px(sp['x1'] - col)} past the column's x {col}")
+        lines.append(f"  {sp['first']:6.2f}-{sp['last']:6.2f} s  {sp['n']:4d} fr  off-centre, look at it: content x {int(round(sp['x0']))}-"
+                     f"{int(round(sp['x1']))}, centre {int(round(sp['centre']))}, {_px(abs(sp['offset']))} {side} of 540;"
+                     f" left gap {_px(sp['x0'])}{gap}")
+    if len(bal["spans"]) > BALANCE_LINES:
+        lines.append(f"    and {len(bal['spans']) - BALANCE_LINES} more off-centre spans")
+    return lines
+
+
 def check_report(app, v, res):
     """The lines --check prints for one app and variant from what the page returned (see check())."""
     s = res["safe"] or {}
@@ -283,7 +347,7 @@ def check_report(app, v, res):
         lines.append("  nothing crosses a band")
     roles = res.get("roles")
     if roles is None:   # the page's safe_area.js is an older copy without window.SAFE_ITEMS
-        lines.append("  NOT CHECKED: hook and caption placement, faces: the page sets no window.SAFE_ITEMS (an older safe_area.js, or none);")
+        lines.append("  NOT CHECKED: hook and caption placement, faces, balance: the page sets no window.SAFE_ITEMS (an older safe_area.js, or none);")
         lines.append("    copy scripts/safe_area.js into the page and register them with mark(..., { role: \"hook\" | \"caption\" | \"face\" })")
     else:
         if res["problems"]:
@@ -308,6 +372,8 @@ def check_report(app, v, res):
                      + ("" if eyes["faces"] else "; NOT CHECKED: no face it could see (a drawn face, or none)"))
     elif eyes:
         lines.append(f"  NOT CHECKED: the speaker's eyes by Apple Vision: {eyes['note']}")
+    if res.get("balance") is not None:
+        lines += balance_lines(res["balance"], s.get("col"))
     lines.append("  NOT CHECKED: anything the page does not register, boxes over each other (except on faces), readability:")
     lines.append("    look at --stills DIR --at <seconds> --safe before calling this clean")
     return lines
@@ -359,6 +425,8 @@ async def check(pw, c, app, v, eyes_every=0.5):
                 if px > o["px"]:
                     o["at"], o["px"], o["label"] = text, px, label
         res.update(roles={r: len(ls) for r, ls in roles.items()}, labels=len(labels), problems=problems)
+        tol = balance_tolerance()
+        res["balance"] = {"tol": tol, "spans": balance_spans(frames, c["fps"], tol)}
         if eyes_every:
             vision = _vision()
             res["eyes"] = {"checked": False, "note": "vision.py is not beside export.py nor in the installed skill"}

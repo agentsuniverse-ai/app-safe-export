@@ -17,6 +17,10 @@
     "tiktok": { "max_chars": 2200, "max_hashtags": 5 },
     "youtube": { "title_max_chars": 100, "description_max_chars": 5000, "max_hashtags": 15 }
   },
+  "balance": {
+    "_note": "export.py --check lists frames whose registered content (the union of its boxes) has its centre more than tolerance_px from x 540, for a person to judge.",
+    "tolerance_px": 30
+  },
   "paid_ads": {
     "bottom_pct": 35,
     "bottom_y": 1248,

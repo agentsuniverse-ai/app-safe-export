@@ -87,6 +87,48 @@ class CheckReport(unittest.TestCase):
         self.assertTrue(self.report({}).splitlines()[1] == "  nothing crosses a band")
 
 
+class Balance(unittest.TestCase):
+    def frames(self, *boxes, n=30):
+        return [[item(f"b{j}", b) for j, b in enumerate(boxes)] for _ in range(n)]
+
+    def report(self, spans):
+        res = {"frames": 30, "out": {}, "safe": IG_SAFE, "roles": {"hook": 1}, "labels": 1, "problems": {},
+               "balance": {"tol": 30.0, "spans": spans}}
+        return "\n".join(export.check_report("instagram", "main", res))
+
+    def test_tolerance_from_profiles(self):
+        self.assertEqual(export.balance_tolerance(), PROFILES["balance"]["tolerance_px"])
+
+    def test_centred_content_gives_no_span(self):
+        spans = export.balance_spans(self.frames([175, 400, 905, 900], [300, 1200, 780, 1300]), 30, 30)
+        self.assertEqual(spans, [])
+        text = self.report(spans)
+        self.assertIn("balance: registered content centred within 30 px of x 540 on every frame", text)
+        self.assertNotIn("off-centre", text)
+
+    def test_off_centre_content_gives_the_line(self):
+        spans = export.balance_spans(self.frames([93, 600, 835, 1400]), 30, 30)
+        self.assertEqual(len(spans), 1)
+        self.assertEqual((spans[0]["n"], spans[0]["x0"], spans[0]["x1"], spans[0]["centre"], spans[0]["offset"]), (30, 93, 835, 464, -76))
+        text = self.report(spans)
+        self.assertIn("   0.00-  0.97 s    30 fr  off-centre, look at it: content x 93-835, centre 464, 76 px left of 540;"
+                      " left gap 93 px, gap to the column (x 905) 70 px", text)
+
+    def test_content_past_the_column(self):
+        text = self.report(export.balance_spans(self.frames([300, 600, 1000, 800]), 30, 30))
+        self.assertIn("content x 300-1000, centre 650, 110 px right of 540; left gap 300 px, 95 px past the column's x 905", text)
+
+    def test_runs_split_by_side_not_by_empty_frames(self):
+        left, right = [[item("a", [93, 600, 835, 1400])]], [[item("a", [300, 600, 1000, 1400])]]
+        spans = export.balance_spans(left * 5 + [[]] * 3 + left * 2 + right * 4, 10, 30)
+        self.assertEqual([(s["first"], s["last"], s["n"], s["offset"] < 0) for s in spans], [(0.0, 0.9, 7, True), (1.0, 1.3, 4, False)])
+
+    def test_off_frame_part_is_clipped(self):
+        # a card half slid in from the right: only its visible part counts
+        spans = export.balance_spans([[item("text", [175, 400, 905, 500]), item("card", [700, 900, 1500, 1000])]], 30, 30)
+        self.assertEqual((spans[0]["x0"], spans[0]["x1"]), (175, 1080))
+
+
 class Crispness(unittest.TestCase):
     """Rendered text and boxes change in one pixel step; the camera picture over several."""
 
@@ -170,6 +212,7 @@ class PageChecks(unittest.TestCase):
         self.assertIn("hook outside the hook zone", out)
         self.assertIn("face covered: badge", out)
         self.assertIn("over the eyes: badge", out)
+        self.assertIn("off-centre, look at it: content x ", out)      # the logo at the right edge pulls it right
         self.assertIn("NOT CHECKED: anything the page does not register", out)
 
     def test_check_without_roles_says_so(self):
