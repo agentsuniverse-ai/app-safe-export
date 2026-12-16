@@ -15,7 +15,7 @@ Read `references/safe-areas.md` before quoting any pixel figures. All working co
 
 ## Honest Uncertainty & Paid Ads Check (Always Apply)
 
-- **Conservative estimates, not live app previews:** Organic normal-post UI sizes vary across phones, OS font settings, caption lengths, and app updates. Always state in your report that profiles are conservative working estimates (set December 2026) and were not previewed inside native mobile apps (only Instagram's button column and the side margins were calibrated, from one tall-phone screenshot), and offer phone-screenshot calibration (`references/safe-areas.md`).
+- **Conservative estimates, not live app previews:** Organic normal-post UI sizes vary across phones, OS font settings, caption lengths, and app updates. Always state in your report that profiles are conservative working estimates (set December 2026) and were not previewed inside native mobile apps (only Instagram's button column and side margins were calibrated, from one 19.5:9 phone screenshot; TikTok and YouTube Shorts use the same side margins by extrapolation), and offer phone-screenshot calibration (`references/safe-areas.md`).
 - **Paid ads stop-check:** If the video will run as a **paid ad** with a CTA button (e.g., *Learn More* / *Shop Now*), stop and warn the user: normal-post profiles do not clear ad buttons (~35% / `672 px` bottom band, starting at `y = 1248`). Run an ads-specific layout pass instead of reusing normal-post exports.
 
 ---

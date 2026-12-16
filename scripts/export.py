@@ -291,19 +291,31 @@ def balance_tolerance():
     return BALANCE_TOL
 
 
-def balance_spans(frames, fps, tol, width=1080, height=1920):
+def frame_content(items, col_top=880, width=1080, height=1920):
+    """The x extent of a frame's registered boxes (every role, clipped to the frame) as {x0, x1, x1_low}, x1_low being
+    the right edge of the boxes that reach below col_top (where the button column is; None when none does), or None
+    when nothing registered is on screen."""
+    on = [(max(0, b[0]), min(width, b[2]), b[3]) for b in (it["box"] for it in items)
+          if b[2] > 0 and b[0] < width and b[3] > 0 and b[1] < height]
+    if not on:
+        return None
+    low = [x1 for _, x1, y1 in on if y1 > col_top]
+    return {"x0": min(x0 for x0, _, _ in on), "x1": max(x1 for _, x1, _ in on), "x1_low": max(low) if low else None}
+
+
+def balance_spans(frames, fps, tol, col_top=880, width=1080, height=1920):
     """Runs of frames whose registered content sits off-centre: the union of the frame's registered boxes (every role,
     clipped to the frame) has its centre more than tol px from x = width / 2. One run per side, as
     [{first, last, n, typical, worst}]: typical is the frame with the median offset, worst the one furthest off, each
-    {t, x0, x1, centre, offset} (offset < 0: left of centre), so a few extreme frames (a title popping in) do not speak
-    for the run. A frame with nothing registered on screen neither starts nor ends a run. frames: SAFE_ITEMS per frame."""
+    {t, x0, x1, x1_low, centre, offset} (offset < 0: left of centre; x1_low as in frame_content), so a few extreme
+    frames (a title popping in) do not speak for the run. A frame with nothing registered on screen neither starts nor
+    ends a run. frames: SAFE_ITEMS per frame."""
     spans, cur = [], None
     for i, items in enumerate(frames):
-        xs = [(max(0, b[0]), min(width, b[2])) for b in (it["box"] for it in items)
-              if b[2] > 0 and b[0] < width and b[3] > 0 and b[1] < height]
-        if not xs:
+        fc = frame_content(items, col_top, width, height)
+        if fc is None:
             continue
-        x0, x1 = min(a for a, _ in xs), max(b for _, b in xs)
+        x0, x1 = fc["x0"], fc["x1"]
         centre = (x0 + x1) / 2.0
         offset = centre - width / 2.0
         if abs(offset) <= tol:
@@ -313,7 +325,7 @@ def balance_spans(frames, fps, tol, width=1080, height=1920):
         if cur is None or (cur[-1]["offset"] < 0) != (offset < 0):
             cur = []
             spans.append(cur)
-        cur.append({"t": t, "x0": x0, "x1": x1, "centre": centre, "offset": offset})
+        cur.append({"t": t, "x0": x0, "x1": x1, "x1_low": fc["x1_low"], "centre": centre, "offset": offset})
     out = []
     for run in spans:
         by_size = sorted(run, key=lambda f: (abs(f["offset"]), f["t"]))
@@ -325,6 +337,8 @@ def balance_spans(frames, fps, tol, width=1080, height=1920):
 def balance_lines(bal, col):
     """The --check lines for balance_spans() output: raw, for a person to judge (a layout can be off-centre on purpose)."""
     tol = bal["tol"]
+    if bal.get("frames") == 0:
+        return ["  balance: nothing registered on any frame"]
     if not bal["spans"]:
         return [f"  balance: registered content centred within {tol:g} px of x 540 on every frame"]
     lines = [f"  balance (the union of registered boxes, its centre more than {tol:g} px from x 540; can be on purpose,"
@@ -335,8 +349,9 @@ def balance_lines(bal, col):
                 f" {_px(abs(f['offset']))} {side} of 540")
     for sp in bal["spans"][:BALANCE_LINES]:
         ty, wo = sp["typical"], sp["worst"]
-        gap = "" if col is None else (f", gap to the column (x {col}) {_px(col - ty['x1'])}" if ty["x1"] <= col
-                                      else f", {_px(ty['x1'] - col)} past the column's x {col}")
+        low = ty.get("x1_low")   # only boxes reaching below colTop meet the column
+        gap = ("" if col is None or low is None else f", gap to the column (x {col}) {_px(col - low)}" if low <= col
+               else f", {_px(low - col)} past the column's x {col}")
         lines.append(f"  {sp['first']:6.2f}-{sp['last']:6.2f} s  {sp['n']:4d} fr  off-centre, look at it: typical frame {where(ty)};"
                      f" left gap {_px(ty['x0'])}{gap}")
         if int(round(wo["offset"])) != int(round(ty["offset"])):
@@ -435,7 +450,8 @@ async def check(pw, c, app, v, eyes_every=0.5):
                     o["at"], o["px"], o["label"] = text, px, label
         res.update(roles={r: len(ls) for r, ls in roles.items()}, labels=len(labels), problems=problems)
         tol = balance_tolerance()
-        res["balance"] = {"tol": tol, "spans": balance_spans(frames, c["fps"], tol)}
+        res["balance"] = {"tol": tol, "spans": balance_spans(frames, c["fps"], tol, safe["colTop"]),
+                          "frames": sum(1 for items in frames if frame_content(items, safe["colTop"]) is not None)}
         if eyes_every:
             vision = _vision()
             res["eyes"] = {"checked": False, "note": "vision.py is not beside export.py nor in the installed skill"}

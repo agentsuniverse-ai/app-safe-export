@@ -91,9 +91,9 @@ class Balance(unittest.TestCase):
     def frames(self, *boxes, n=30):
         return [[item(f"b{j}", b) for j, b in enumerate(boxes)] for _ in range(n)]
 
-    def report(self, spans):
+    def report(self, spans, frames=30):
         res = {"frames": 30, "out": {}, "safe": IG_SAFE, "roles": {"hook": 1}, "labels": 1, "problems": {},
-               "balance": {"tol": 30.0, "spans": spans}}
+               "balance": {"tol": 30.0, "spans": spans, "frames": frames}}
         return "\n".join(export.check_report("instagram", "main", res))
 
     def test_tolerance_from_profiles(self):
@@ -127,9 +127,24 @@ class Balance(unittest.TestCase):
                       " 76 px left of 540; left gap 93 px, gap to the column (x 905) 70 px\n"
                       "    worst frame 0.00 s: content x 186-355, centre 270, 270 px left of 540", text)
 
+    def test_nothing_registered(self):
+        frames = [[] for _ in range(30)]
+        self.assertEqual(export.balance_spans(frames, 30, 30), [])
+        text = self.report([], frames=0)
+        self.assertIn("balance: nothing registered on any frame", text)
+        self.assertNotIn("centred", text)
+
     def test_content_past_the_column(self):
-        text = self.report(export.balance_spans(self.frames([300, 600, 1000, 800]), 30, 30))
+        text = self.report(export.balance_spans(self.frames([300, 600, 1000, 1000]), 30, 30))
         self.assertIn("content x 300-1000, centre 650, 110 px right of 540; left gap 300 px, 95 px past the column's x 905", text)
+
+    def test_above_the_column_is_not_past_it(self):
+        # wide content above y 880 (no buttons there) and a narrow card below it: the gap is the card's
+        text = self.report(export.balance_spans(self.frames([300, 400, 1000, 800], [300, 1000, 700, 1100]), 30, 30))
+        self.assertIn("content x 300-1000, centre 650, 110 px right of 540; left gap 300 px, gap to the column (x 905) 205 px", text)
+        self.assertNotIn("past the column", text)
+        text = self.report(export.balance_spans(self.frames([300, 400, 1000, 800]), 30, 30))
+        self.assertIn("110 px right of 540; left gap 300 px\n", text)   # nothing below y 880: no column gap
 
     def test_runs_split_by_side_not_by_empty_frames(self):
         left, right = [[item("a", [93, 600, 835, 1400])]], [[item("a", [300, 600, 1000, 1400])]]
@@ -225,7 +240,9 @@ class PageChecks(unittest.TestCase):
         self.assertIn("hook outside the hook zone", out)
         self.assertIn("face covered: badge", out)
         self.assertIn("over the eyes: badge", out)
-        self.assertIn("off-centre, look at it: typical frame ", out)   # the logo at the right edge pulls it right
+        # the logo at the right edge (x 960-1050, below y 880) pulls it right and reaches 145 px past the column
+        self.assertRegex(out, r"off-centre, look at it: typical frame \d+\.\d\d s: content x \d+-1050, centre \d+, \d+ px right of 540;"
+                              r" left gap \d+ px, 145 px past the column's x 905")
         self.assertIn("NOT CHECKED: anything the page does not register", out)
 
     def test_check_without_roles_says_so(self):

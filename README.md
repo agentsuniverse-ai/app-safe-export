@@ -85,7 +85,7 @@ How to set up a canvas page and its `app-export.json` is in [`references/page-co
 
 ## The numbers are estimates
 
-The safe areas in `scripts/profiles.json` are conservative working numbers for normal posts, set in December 2026. Apart from Instagram's button column and the side margins, calibrated from one tall-phone screenshot, they were not measured inside the live apps. Real overlays vary with the phone, font size, caption length and app updates, and published guides disagree by 100 px or more.
+The safe areas in `scripts/profiles.json` are conservative working numbers for normal posts, set in December 2026. Apart from Instagram's button column and side margins, measured on one 19.5:9 phone, they were not measured inside the live apps; TikTok and YouTube Shorts use the same side margins by extrapolation. Real overlays vary with the phone, font size, caption length and app updates, and published guides disagree by 100 px or more.
 
 To make them exact for your phone, follow "Calibrating From Real Phone Screenshots" in [`references/safe-areas.md`](references/safe-areas.md).
 
