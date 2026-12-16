@@ -83,7 +83,7 @@ Give an element a role and `--check` also checks where it sits, against the acti
 | `markText(ctx, s, x, y, size, "center", { role: "caption" })` | the box reaching outside `zones.captions` |
 | `mark(ctx, x0, y0, x1, y1, "host", { role: "face", eyes: [ey0, ey1] })` | the face under a band; any other registered box over the face; any box over its eye area (`eyes`: `[y0, y1]` across the face, or `[x0, y0, x1, y1]`) |
 | no role, or `{ role: "graphic" }` | the band check only, as before |
-| every registered box, any role | `balance`: frames where the union of the boxes has its centre more than `balance.tolerance_px` (`scripts/profiles.json`) from x 540, with its x span, centre, left gap (`x0`) and gap to `SAFE.col`; raw, since a layout can be off-centre on purpose |
+| every registered box, any role | `balance`: frames where the union of the boxes has its centre more than `balance.tolerance_px` (`scripts/profiles.json`) from x 540, one span per side, with its typical (median) frame and its worst frame (time, x span, centre, offset) and the typical frame's left gap (`x0`) and gap to `SAFE.col`; raw, since a layout can be off-centre on purpose |
 
 With Apple Vision available (macOS, `swiftc`), `--check` also renders clean frames every `--eyes-every` seconds (default 0.5; `0` skips it), finds each speaker's eyes with Vision's face landmarks, and lists every registered box (other than a face) over an eye outline, whether or not the face is registered. A frame where an overlay hides the face uses the eyes from the nearest frame where Vision saw them (within 3 s). Without Vision it prints `NOT CHECKED: the speaker's eyes by Apple Vision: <why>`.
 

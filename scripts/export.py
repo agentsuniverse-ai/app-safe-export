@@ -294,8 +294,9 @@ def balance_tolerance():
 def balance_spans(frames, fps, tol, width=1080, height=1920):
     """Runs of frames whose registered content sits off-centre: the union of the frame's registered boxes (every role,
     clipped to the frame) has its centre more than tol px from x = width / 2. One run per side, as
-    [{first, last, n, x0, x1, centre, offset}] with the run's furthest frame (offset < 0: left of centre).
-    A frame with nothing registered on screen neither starts nor ends a run. frames: SAFE_ITEMS per frame."""
+    [{first, last, n, typical, worst}]: typical is the frame with the median offset, worst the one furthest off, each
+    {t, x0, x1, centre, offset} (offset < 0: left of centre), so a few extreme frames (a title popping in) do not speak
+    for the run. A frame with nothing registered on screen neither starts nor ends a run. frames: SAFE_ITEMS per frame."""
     spans, cur = [], None
     for i, items in enumerate(frames):
         xs = [(max(0, b[0]), min(width, b[2])) for b in (it["box"] for it in items)
@@ -309,13 +310,16 @@ def balance_spans(frames, fps, tol, width=1080, height=1920):
             cur = None
             continue
         t = i / fps
-        if cur is None or (cur["offset"] < 0) != (offset < 0):
-            cur = {"first": t, "last": t, "n": 0, "offset": 0}
+        if cur is None or (cur[-1]["offset"] < 0) != (offset < 0):
+            cur = []
             spans.append(cur)
-        cur["last"], cur["n"] = t, cur["n"] + 1
-        if abs(offset) > abs(cur["offset"]):
-            cur.update(x0=x0, x1=x1, centre=centre, offset=offset)
-    return spans
+        cur.append({"t": t, "x0": x0, "x1": x1, "centre": centre, "offset": offset})
+    out = []
+    for run in spans:
+        by_size = sorted(run, key=lambda f: (abs(f["offset"]), f["t"]))
+        out.append({"first": run[0]["t"], "last": run[-1]["t"], "n": len(run),
+                    "typical": by_size[(len(run) - 1) // 2], "worst": max(run, key=lambda f: abs(f["offset"]))})
+    return out
 
 
 def balance_lines(bal, col):
@@ -325,13 +329,18 @@ def balance_lines(bal, col):
         return [f"  balance: registered content centred within {tol:g} px of x 540 on every frame"]
     lines = [f"  balance (the union of registered boxes, its centre more than {tol:g} px from x 540; can be on purpose,"
              " a face on one side and an inset on the other):"]
+    def where(f):
+        side = "left" if f["offset"] < 0 else "right"
+        return (f"{f['t']:.2f} s: content x {int(round(f['x0']))}-{int(round(f['x1']))}, centre {int(round(f['centre']))},"
+                f" {_px(abs(f['offset']))} {side} of 540")
     for sp in bal["spans"][:BALANCE_LINES]:
-        side = "left" if sp["offset"] < 0 else "right"
-        gap = "" if col is None else (f", gap to the column (x {col}) {_px(col - sp['x1'])}" if sp["x1"] <= col
-                                      else f", {_px(sp['x1'] - col)} past the column's x {col}")
-        lines.append(f"  {sp['first']:6.2f}-{sp['last']:6.2f} s  {sp['n']:4d} fr  off-centre, look at it: content x {int(round(sp['x0']))}-"
-                     f"{int(round(sp['x1']))}, centre {int(round(sp['centre']))}, {_px(abs(sp['offset']))} {side} of 540;"
-                     f" left gap {_px(sp['x0'])}{gap}")
+        ty, wo = sp["typical"], sp["worst"]
+        gap = "" if col is None else (f", gap to the column (x {col}) {_px(col - ty['x1'])}" if ty["x1"] <= col
+                                      else f", {_px(ty['x1'] - col)} past the column's x {col}")
+        lines.append(f"  {sp['first']:6.2f}-{sp['last']:6.2f} s  {sp['n']:4d} fr  off-centre, look at it: typical frame {where(ty)};"
+                     f" left gap {_px(ty['x0'])}{gap}")
+        if int(round(wo["offset"])) != int(round(ty["offset"])):
+            lines.append(f"    worst frame {where(wo)}")
     if len(bal["spans"]) > BALANCE_LINES:
         lines.append(f"    and {len(bal['spans']) - BALANCE_LINES} more off-centre spans")
     return lines
