@@ -52,7 +52,7 @@ To replace estimates with device-exact figures:
 3. Measure: lowest pixel of the top bar, highest pixel of the bottom handle/caption block, leftmost pixel of the right button column, and highest pixel of that column.
 4. Add ~20 px padding to each edge, update `scripts/profiles.json` (and `scripts/safe_area.js`), and note the calibration date in your report.
 
-**Tall phones.** On tall phones (19.5:9 and up) the apps scale a 9:16 video up to fill the screen height and crop its sides, so their buttons land further into the video than on a 16:9 screen. Calibrate on the tallest phone you target. Instagram's column was calibrated on 2026-12-16 from one 19.5:9 phone screenshot: its buttons start at video x = 928, so `col` is 905 (and `all` follows it). TikTok's and YouTube Shorts' columns are not yet measured on a tall phone.
+**Tall phones.** On tall phones (19.5:9 and up) Instagram scales a 9:16 video up to fill the screen height and crops its sides (about 53 px per side on a 19.5:9 screen), so its buttons land further into the video than on a 16:9 screen. TikTok and YouTube Shorts likely do the same; they are not yet measured on a tall phone. Calibrate on the tallest phone you target. Instagram's column was calibrated on 2026-12-16 from one 19.5:9 phone screenshot: its buttons start at video x = 928, so `col` is 905 (and `all` follows it).
 
 ## Paid Ads Are a Separate Job
 
